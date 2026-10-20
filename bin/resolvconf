@@ -1,0 +1,91 @@
+#!/bin/sh
+set -eu
+
+strip_iface_prefix() {
+    iface="$1"
+    iface="${iface#tun.}"
+    printf '%s\n' "$iface"
+}
+
+set_dns() {
+    iface="$(strip_iface_prefix "$1")"
+    dns=""
+    domains=""
+
+    while IFS= read -r line; do
+        case "$line" in
+            nameserver\ *)
+                value=${line#nameserver }
+                dns="${dns:+$dns }$value"
+                ;;
+            search\ *)
+                value=${line#search }
+                domains="${domains:+$domains }$value"
+                ;;
+        esac
+    done
+
+    if command -v resolvectl >/dev/null 2>&1; then
+        [ -z "$dns" ] || resolvectl dns "$iface" $dns
+        if [ -n "$domains" ]; then
+            resolvectl domain "$iface" $domains
+        else
+            resolvectl domain "$iface" '~.'
+        fi
+        return 0
+    fi
+
+    if command -v systemd-resolve >/dev/null 2>&1; then
+        args="--interface=$iface"
+        for server in $dns; do
+            args="$args --set-dns=$server"
+        done
+        if [ -n "$domains" ]; then
+            for domain in $domains; do
+                args="$args --set-domain=$domain"
+            done
+        else
+            args="$args --set-domain=~."
+        fi
+        # shellcheck disable=SC2086
+        systemd-resolve $args
+        return 0
+    fi
+
+    echo "resolvconf wrapper: resolvectl/systemd-resolve not found" >&2
+    return 127
+}
+
+unset_dns() {
+    iface="$(strip_iface_prefix "$1")"
+
+    if command -v resolvectl >/dev/null 2>&1; then
+        resolvectl revert "$iface" 2>/dev/null || true
+        return 0
+    fi
+
+    if command -v systemd-resolve >/dev/null 2>&1; then
+        systemd-resolve --interface="$iface" --revert 2>/dev/null || true
+        return 0
+    fi
+
+    return 0
+}
+
+case "${1:-}" in
+    -a)
+        [ $# -ge 2 ] || exit 2
+        set_dns "$2"
+        ;;
+    -d)
+        [ $# -ge 2 ] || exit 2
+        unset_dns "$2"
+        ;;
+    -l)
+        exit 1
+        ;;
+    *)
+        echo "Usage: resolvconf -a IFACE ... | -d IFACE ..." >&2
+        exit 2
+        ;;
+esac

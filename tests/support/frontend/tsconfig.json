@@ -1,0 +1,19 @@
+{
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "isolatedModules": false,
+    "rootDir": "../../../src",
+    "outDir": "../../.build/frontend",
+    "sourceMap": false
+  },
+  "include": [],
+  "files": [
+    "../../../src/ui/theme.ts",
+    "../../../src/ui/styles.ts",
+    "../../../src/ui/copy.ts",
+    "../../../src/ui/view.ts"
+  ]
+}

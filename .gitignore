@@ -1,0 +1,9 @@
+# Build output and caches
+node_modules/
+dist/
+__pycache__/
+*.pyc
+tests/.build/
+
+# Proxy engines are paused and not shipped; fetch them from upstream releases if needed
+bin-paused/

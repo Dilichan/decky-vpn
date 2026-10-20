@@ -1,0 +1,10 @@
+{
+  "name": "decky-vpn",
+  "author": "deck",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["utility", "vpn", "wireguard", "amnezia"],
+    "description": "Manage WireGuard / AmneziaVPN tunnels from Gaming Mode Quick Access Menu."
+  }
+}
