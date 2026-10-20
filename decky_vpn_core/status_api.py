@@ -106,27 +106,115 @@ class StatusApiMixin:
         return "reconnecting" if status["vpn_on"] else "off"
 
     def _tunnel_health(self, status: dict, configs: list, proxy_running: set) -> str:
-        """connected / connecting / no_response from the peer's latest handshake."""
+        """connected / connecting / no_response from the peer's handshake and traffic (SPEC-9.6, 9.7)."""
         name = status.get("active_config")
         ifaces = status.get("active_ifaces") or []
         if proxy_running or not name or not ifaces:
             return "connected"
-        try:
-            content, _, _ = _normalize_config_content(_read_config(name))
-        except Exception:
-            return "connected"
-        tool = "awg" if _quick_cmd_for(content) == "awg-quick" else "wg"
         iface = ifaces[0]
-        handshake = _latest_handshake(iface, tool)
-        if handshake is None:
-            return "connected"  # cannot tell: do not claim a failure
-        if handshake > 0:
-            return "connected"
+        stats = self._sample_tunnel(iface)
+        if stats is not None:
+            handshake = stats["handshake"]
+            if handshake > 0:
+                return "no_response" if self._tunnel_stalled(iface, stats) else "connected"
+        else:
+            handshake = self._kernel_handshake(iface, name)
+            if handshake is None or handshake > 0:
+                return "connected"  # None: cannot tell, so do not claim a failure
         seen = getattr(self, "_tunnel_up_since", None)
         if not isinstance(seen, dict):
             seen = self._tunnel_up_since = {}
         up_since = seen.setdefault(iface, time.monotonic())
         return "connecting" if time.monotonic() - up_since < _NO_HANDSHAKE_AFTER_SEC else "no_response"
+
+    # ── Tunnel health samples ─────────────────────────────────────────────────
+    # A userspace daemon (amneziawg-go) reports its peer's last handshake and
+    # byte counters over UAPI without any process. The plugin keeps, per
+    # interface, when the server last sent anything (rx changed) and how much
+    # went out since then; that tells a dead tunnel from a quiet one.
+
+    def _health_tracks(self) -> dict:
+        tracks = getattr(self, "_health_track", None)
+        if not isinstance(tracks, dict):
+            tracks = self._health_track = {}
+        return tracks
+
+    def _sample_tunnel(self, iface: str) -> dict | None:
+        """UAPI stats of `iface`, recorded for _tunnel_stalled(); a reading under 2 s old is reused."""
+        tracks = self._health_tracks()
+        now = time.monotonic()
+        index = _iface_index(iface)
+        track = tracks.get(iface)
+        if track is not None and track["index"] != index:
+            track = None  # the interface was recreated: its counters start from zero
+        if track is not None and now - track["sampled_at"] < _HEALTH_CACHE_SEC:
+            return track["stats"]
+        stats = _tunnel_stats(iface)
+        if stats is None:
+            tracks.pop(iface, None)
+            return None
+        if track is None or stats["rx"] != track["rx"] or stats["tx"] < track["tx_at_rx"]:
+            track = {"index": index, "rx": stats["rx"], "rx_at": now, "tx_at_rx": stats["tx"]}
+        track["stats"] = stats
+        track["sampled_at"] = now
+        tracks[iface] = track
+        return stats
+
+    def _tunnel_stalled(self, iface: str, stats: dict) -> bool:
+        """
+        The tunnel worked (a handshake happened) but the server no longer
+        answers: nothing came back for _STALL_RX_SILENCE_SEC while packets kept
+        going out — at least _STALL_TX_MIN_BYTES, or any amount once the last
+        handshake is older than the session keys can live.
+        """
+        track = self._health_tracks().get(iface)
+        if not track or stats.get("handshake", 0) <= 0:
+            return False
+        silent_for = time.monotonic() - track["rx_at"]
+        sent = stats["tx"] - track["tx_at_rx"]
+        if silent_for < _STALL_RX_SILENCE_SEC or sent <= 0:
+            return False
+        if sent >= _STALL_TX_MIN_BYTES:
+            return True
+        keys_live = ((stats.get("reject_after") or _WG_REJECT_AFTER_SEC)
+                     + 2 * (stats.get("rekey_timeout") or _WG_REKEY_TIMEOUT_SEC)
+                     + _STALL_HANDSHAKE_SLACK_SEC)
+        return time.time() - stats["handshake"] > keys_live
+
+    def _stall_details(self, iface: str, stats: dict) -> dict:
+        """What the stall decision saw, for debug.log (no keys, no endpoint)."""
+        track = self._health_tracks().get(iface) or {}
+        now = time.monotonic()
+        return {
+            "iface": iface,
+            "handshake_age": int(time.time() - stats["handshake"]) if stats.get("handshake") else None,
+            "silent_for": int(now - track["rx_at"]) if "rx_at" in track else None,
+            "sent_since_rx": stats["tx"] - track["tx_at_rx"] if "tx_at_rx" in track else None,
+            "reject_after": stats.get("reject_after"),
+        }
+
+    def _kernel_handshake(self, iface: str, name: str) -> int | None:
+        """
+        Handshake of a kernel WireGuard interface through `wg/awg show` — only
+        until the first handshake of this interface is seen; after that no
+        process is started for it (the kernel module re-handshakes by itself,
+        after a sleep as well).
+        """
+        seen = getattr(self, "_kernel_handshake_seen", None)
+        if not isinstance(seen, dict):
+            seen = self._kernel_handshake_seen = {}
+        index = _iface_index(iface)
+        if iface in seen and seen[iface] == index:
+            return 1
+        try:
+            content, _, _ = _normalize_config_content(_read_config(name))
+        except Exception:
+            return None
+        tool = "awg" if _quick_cmd_for(content) == "awg-quick" else "wg"
+        handshake = _latest_handshake(iface, tool)
+        if handshake:
+            seen[iface] = index
+        return handshake
 
     async def check_tools(self) -> dict:
         """Return which VPN tools are available in PATH."""

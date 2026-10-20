@@ -277,13 +277,20 @@ class TunnelHealth(StatusTest):
         self.assertTrue(asked and all(c[0].rsplit("/", 1)[-1] == "awg" for c in asked), asked)
 
     def test_latest_of_several_peers(self):
-        """SPEC-9.6: the latest handshake is the newest line: one peer answered -> connected."""
-        up_at = self.clock.now
-        self.connect(self.home)
-        self.handshake("home", 0, self.recent())
-        self.assertEqual(self.state_at(NO_HANDSHAKE_WINDOW + 1, up_at), "connected")
-        self.handshake("home", 0, 0)
-        self.assertEqual(self.state_at(NO_HANDSHAKE_WINDOW + 1, up_at), "no_response")
+        """SPEC-9.6: the latest handshake is the newest line: one peer answered (first or second line, a
+        recent or an old time) -> connected; no peer answered -> no_response after the 15 s. Each case on a
+        tunnel the plugin has just brought up: after the first handshake seen on a kernel interface the plugin
+        asks `wg show` again only once it brings the interface up again (or the interface is a new one)."""
+        cases = (((0, self.recent()), "connected"), ((self.recent(), 0), "connected"),
+                 ((0, 0), "no_response"), ((self.recent(7200), 0), "connected"))
+        for stamps, expected in cases:
+            with self.subTest(stamps=stamps):
+                if "home" in self.host.ifaces:
+                    self.assertIs(env.run(self.plugin.vpn_down(self.home)).get("ok"), True, "precondition: vpn_down")
+                self.handshake("home", *stamps)
+                up_at = self.clock.now
+                self.connect(self.home)
+                self.assertEqual(self.state_at(NO_HANDSHAKE_WINDOW + 1, up_at), expected)
 
 
 if __name__ == "__main__":

@@ -142,6 +142,9 @@ class TunnelApiMixin:
             _setting_set("active_iface", target_iface)
             _set_vpn_wanted(True)
             self._tunnel_up_since = {target_iface: time.monotonic()}
+            # A new tunnel: its health is judged afresh (status_api).
+            self._health_tracks().pop(target_iface, None)
+            getattr(self, "_kernel_handshake_seen", {}).pop(target_iface, None)
             decky.logger.info(f"vpn_up OK: {name}")
             _debug("vpn.up.ok", name=name, output=out)
             return {"ok": True, "output": out}

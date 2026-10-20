@@ -35,7 +35,11 @@ tests/run_all.sh        # все наборы; код выхода ≠ 0, есл
    `tests/support/fake_host.py` (`FakeHost`, `VirtualClock`, `HostTestCase`);
    для проверок файловой системы (FIFO с таймаутом, слежение за правами при
    создании файла, «полный диск», безопасные процессы-пустышки) —
-   `tests/support/fs_probes.py`.
+   `tests/support/fs_probes.py`. Поддельный демон с UAPI-сокетом
+   (`FakeUapiDaemon`), `ProcessSpy` и `FakeSysfs` лежат в
+   `tests/backend/test_system_state.py`; их импортируют
+   `test_uapi_network_clock.py`, `test_tunnel_health_v13.py` и
+   `test_sleep_and_stall.py` — при переименовании правьте и их.
 4. Предохранитель не перехватывает `os.kill`. **Никогда не пишите в
    pid-файлы PID чужих процессов** — только процесса, который тест запустил
    сам.

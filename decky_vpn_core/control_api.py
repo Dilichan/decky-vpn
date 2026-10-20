@@ -36,7 +36,7 @@ class ControlApiMixin:
         if not target:
             return {"ok": False, "error": "Нет профилей — сначала добавьте профиль"}
         _setting_set("active_config", target)
-        self._reset_reconnect_backoff()
+        self._reset_auto_backoff()
         if _config_active(target):
             # Already up (e.g. the switch was off over a live tunnel): no restart.
             _set_vpn_wanted(True)
@@ -50,7 +50,7 @@ class ControlApiMixin:
     async def vpn_off(self) -> dict:
         """User turned the VPN off: forget the switch and bring the plugin's tunnel down."""
         _set_vpn_wanted(False)
-        self._reset_reconnect_backoff()
+        self._reset_auto_backoff()
         status = await self.get_status()
         name = status.get("active_config")
         _debug("control.vpn_off", active_config=name, connected=status.get("connected"))
@@ -75,11 +75,11 @@ class ControlApiMixin:
         previous = self._selected_profile(configs)
         switching = _plugin_enabled() and _vpn_wanted() and not _config_active(safe_name)
         _debug("control.select_profile", name=safe_name, previous=previous, switching=switching)
+        self._reset_auto_backoff()
         if not switching:
             _setting_set("active_config", safe_name)
             return {"ok": True, "name": safe_name, "switched": False}
 
-        self._reset_reconnect_backoff()
         # Switch and fall back under one hold of the tunnel lock: the watchdog
         # must not retry the new profile in between.
         async with self._get_tunnel_lock():
@@ -102,6 +102,34 @@ class ControlApiMixin:
     def _reset_reconnect_backoff(self):
         self._reconnect_fails = 0
         self._reconnect_skip_until = 0.0
+
+    def _reset_stall_backoff(self):
+        self._stall_restarts = 0
+        self._stall_next_restart = 0.0
+
+    def _reset_auto_backoff(self):
+        """A fresh start for every automatic retry: after a user action, a mode switch, a resume."""
+        self._reset_reconnect_backoff()
+        self._reset_stall_backoff()
+
+    async def _restart_tunnel(self, name: str, reason: str) -> dict | None:
+        """
+        Bring the wanted tunnel down and up again: after a sleep, or when it
+        stopped getting answers. None if that is no longer needed or allowed.
+        """
+        async with self._get_tunnel_lock():
+            # Re-checked under the lock, as in _auto_reconnect.
+            if not (_plugin_enabled() and _vpn_wanted()) or _setting_get("active_config") != name:
+                return None
+            if not _config_active(name) or _foreign_vpn_ifaces():
+                return None
+            decky.logger.info(f"Watchdog: restarting {name} ({reason})")
+            _debug("watchdog.restart", name=name, reason=reason)
+            # A proper down first, then up (SPEC-8.10): fresh keys, sockets and routes.
+            res = await self._vpn_up_locked(name)
+            _debug("watchdog.restart.result", name=name, reason=reason, ok=bool(res.get("ok")),
+                   error=res.get("error"))
+            return res
 
     async def _auto_reconnect(self, name: str) -> dict | None:
         """Bring the wanted tunnel back; None if that is no longer needed or allowed."""
@@ -128,4 +156,4 @@ class ControlApiMixin:
         if tunnel_up:
             await self._teardown_plugin_tunnels_locked(reason, quick=True)
         _set_vpn_wanted(False)
-        self._reset_reconnect_backoff()
+        self._reset_auto_backoff()

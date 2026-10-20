@@ -20,6 +20,7 @@ import shutil
 import hashlib
 import base64
 import json
+import time
 import zlib
 from datetime import datetime
 from pathlib import Path
@@ -80,6 +81,33 @@ _TRAY_SOCKET = _STATE_DIR / "tray.sock"
 _TRAY_AGENT = _PLUGIN_DIR / "tray_agent.py"
 _MODE_STABLE_SAMPLES = 2
 _WATCHDOG_INTERVAL_SEC = 3
+# While a new Gaming/Desktop mode waits for its second sample, sample sooner,
+# so the tray appears or goes away about a second after the switch.
+_MODE_CONFIRM_SEC = 1
+
+# Sleep and tunnel health (lifecycle.py, status_api.py).
+# A jump of CLOCK_BOOTTIME over CLOCK_MONOTONIC at least this big is a resume.
+_RESUME_MIN_SLEEP_SEC = 2
+# The watchdog reads a userspace tunnel's counters at most this often; status
+# calls reuse a reading younger than _HEALTH_CACHE_SEC.
+_HEALTH_SAMPLE_SEC = 10
+_HEALTH_CACHE_SEC = 2
+# A tunnel that has worked is stalled when nothing came back from the server
+# for _STALL_RX_SILENCE_SEC while at least _STALL_TX_MIN_BYTES went out (more
+# than persistent keepalives), or while anything went out and the last
+# handshake is older than the session keys can live (RejectAfterTime + two
+# RekeyTimeouts + _STALL_HANDSHAKE_SLACK_SEC). WireGuard's own retry fires
+# after KeepaliveTimeout + RekeyTimeout (15 s by default, ≤ 22 s for AWG
+# timings), so a tunnel that heals itself is never restarted.
+_STALL_RX_SILENCE_SEC = 40
+_STALL_TX_MIN_BYTES = 1024
+_STALL_HANDSHAKE_SLACK_SEC = 15
+_WG_REJECT_AFTER_SEC = 180   # WireGuard protocol defaults (device/constants.go)
+_WG_REKEY_TIMEOUT_SEC = 5
+# Restarts of a stalled tunnel back off: 60 s, 120 s, 240 s … up to 30 min;
+# 30 min without a stall start the count again.
+_STALL_RESTART_BASE_SEC = 60
+_STALL_RESTART_MAX_SEC = 1800
 
 # ── Files ─────────────────────────────────────────────────────────────────────
 # The plugin runs as root but its data and settings dirs belong to the desktop
@@ -790,13 +818,25 @@ def _quick_config(name: str, content: str, keep_shared_rules: bool = False):
         _cleanup_quick_config(name)
 
 
-def _uapi_latest_handshake(sock_path: Path) -> int | None:
-    """Ask a userspace WireGuard/AmneziaWG daemon over its UAPI socket.
+def _uapi_range_hi(value: str) -> int | None:
+    """Upper bound of an AmneziaWG timing value: "150-180" → 180, "180" → 180 (UintRange.ToString)."""
+    parts = value.split("-")
+    if len(parts) > 2 or not all(part.isdigit() for part in parts):
+        return None
+    return int(parts[-1])
+
+
+def _uapi_stats(sock_path: Path) -> dict | None:
+    """Peer state of a userspace WireGuard/AmneziaWG daemon, read over its UAPI socket.
 
     Cross-platform interface (wireguard.com/xplatform): send "get=1\n\n", read
-    key=value lines up to the blank line after errno=. Only
-    last_handshake_time_sec is used; nothing of the reply is kept or logged
-    (it contains the private key).
+    key=value lines up to the blank line after errno=. Returns
+      handshake      the newest last_handshake_time_sec of the peers (0 = never)
+      rx, tx         rx_bytes and tx_bytes summed over the peers
+      reject_after   upper bound of AmneziaWG's reject_after_time (None: the default)
+      rekey_timeout  upper bound of rekey_timeout (None: the default)
+    or None unless the daemon answered errno=0. A socket error raises. Nothing
+    of the reply is kept or logged (it contains the private key).
     """
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(1)
@@ -808,16 +848,45 @@ def _uapi_latest_handshake(sock_path: Path) -> int | None:
             if not chunk:
                 break
             data += chunk
-    stamps, errno_seen = [], None
+    stats = {"handshake": 0, "rx": 0, "tx": 0, "reject_after": None, "rekey_timeout": None}
+    errno_seen = None
     for line in data.decode("utf-8", errors="replace").splitlines():
         key, _, value = line.partition("=")
         if key == "last_handshake_time_sec" and value.isdigit():
-            stamps.append(int(value))
+            stats["handshake"] = max(stats["handshake"], int(value))
+        elif key in ("rx_bytes", "tx_bytes") and value.isdigit():
+            stats[key[:2]] += int(value)
+        elif key == "reject_after_time":
+            stats["reject_after"] = _uapi_range_hi(value)
+        elif key == "rekey_timeout":
+            stats["rekey_timeout"] = _uapi_range_hi(value)
         elif key == "errno":
             errno_seen = value
-    if errno_seen != "0":
-        return None
-    return max(stamps) if stamps else 0
+    return stats if errno_seen == "0" else None
+
+
+def _uapi_latest_handshake(sock_path: Path) -> int | None:
+    """Newest peer handshake (unix time, 0 = never) from a UAPI socket; None unless errno=0."""
+    stats = _uapi_stats(sock_path)
+    return stats["handshake"] if stats else None
+
+
+def _tunnel_stats(iface: str) -> dict | None:
+    """_uapi_stats() of the userspace daemon serving `iface`.
+
+    None for a kernel interface (no UAPI socket) and on any error. Starts no
+    process, so the watchdog can ask every few seconds.
+    """
+    for directory in _UAPI_SOCKET_DIRS:
+        sock_path = directory / f"{iface}.sock"
+        try:
+            if stat.S_ISSOCK(os.lstat(sock_path).st_mode):
+                return _uapi_stats(sock_path)
+        except FileNotFoundError:
+            continue
+        except Exception:
+            return None
+    return None
 
 
 def _latest_handshake(iface: str, tool: str) -> int | None:
@@ -1122,6 +1191,86 @@ def _get_active_ifaces(timeout: int | float = 2, include_tool_show: bool = True)
         if _WG_DEVTYPE_RE.search(uevent):
             active.add(name)
     return active
+
+
+def _iface_index(iface: str) -> int | None:
+    """The kernel's index of `iface` (sysfs ifindex). A recreated interface gets a new one."""
+    try:
+        return int((_SYS_NET_DIR / iface / "ifindex").read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+# route(7) / ipv6_route flags: RTF_UP, RTF_REJECT (the kernel's "unreachable" default via lo).
+_RTF_UP = 0x0001
+_RTF_REJECT = 0x0200
+
+
+def _default_route_ifaces() -> set | None:
+    """
+    Interfaces that carry a usable default route, read from the kernel's
+    routing tables: /proc/net/route (IPv4 main table: Iface, Destination, …,
+    Flags, …, Mask in hex) and /proc/net/ipv6_route (IPv6, every table:
+    destination, prefix length, …, flags, device). wg-quick's own default
+    route lives in IPv6 table 51820 and shows up here too, so callers leave
+    the VPN interfaces out. None if neither file can be read.
+    """
+    found, readable = set(), False
+    try:
+        lines = (_PROC_DIR / "net" / "route").read_text(errors="replace").splitlines()[1:]
+        readable = True
+    except OSError:
+        lines = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 8 or fields[1] != "00000000" or fields[7] != "00000000":
+            continue
+        try:
+            flags = int(fields[3], 16)
+        except ValueError:
+            continue
+        if flags & _RTF_UP and not flags & _RTF_REJECT:
+            found.add(fields[0])
+    try:
+        lines = (_PROC_DIR / "net" / "ipv6_route").read_text(errors="replace").splitlines()
+        readable = True
+    except OSError:
+        lines = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 10 or fields[0] != "0" * 32 or fields[1] != "00":
+            continue
+        try:
+            flags = int(fields[8], 16)
+        except ValueError:
+            continue
+        if flags & _RTF_UP and not flags & _RTF_REJECT:
+            found.add(fields[9])
+    return found if readable else None
+
+
+def _network_up(exclude=()) -> bool | None:
+    """
+    True if an interface other than `exclude` (the VPN tunnels) and lo has a
+    default route: there is a network to reach the VPN server through. None
+    if the routing tables cannot be read — callers then act as if it is up.
+    """
+    ifaces = _default_route_ifaces()
+    if ifaces is None:
+        return None
+    return bool(ifaces - set(exclude) - {"lo"})
+
+
+def _suspend_offset() -> float | None:
+    """
+    Seconds the system has spent suspended since boot, None if unknown.
+    CLOCK_MONOTONIC stops while the system sleeps, CLOCK_BOOTTIME does not
+    (clock_gettime(2)): their difference grows by exactly the time asleep.
+    """
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
+    except (AttributeError, OSError, ValueError):
+        return None
 
 
 def _quick_cmd_for(content: str) -> str:
