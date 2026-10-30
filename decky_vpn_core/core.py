@@ -480,7 +480,7 @@ def _safe_log_value(value):
         value = bytes(value).decode("utf-8", errors="replace")
     if isinstance(value, str):
         safe = _sanitize_output(value)
-        return safe if len(safe) <= 500 else safe[:500] + "...<truncated>"
+        return safe if len(safe) <= 8000 else safe[:8000] + "...<truncated>"
     if isinstance(value, (int, float, bool)) or value is None:
         return value
     if isinstance(value, Path):

@@ -216,11 +216,26 @@ def _profile_label(name: str) -> str:
 
 
 def _up_error_text(name: str, output: str) -> str:
-    """A short, human reason for a failed `wg-quick up` (details go to the log)."""
+    """Recognize network failures; do not misdiagnose them as corrupt profiles.
+
+    In particular, low DHCP-provided Wi-Fi MTU can force awg-quick's automatic
+    tunnel MTU below IPv6's 1280 minimum. The IPv6 default route then fails
+    even if an IPv4 handshake would otherwise be possible. Do not silently
+    strip IPv6 AllowedIPs: doing so changes the user's routing/security policy.
+    """
     profile = _profile_label(Path(name).name)
     low = (output or "").lower()
     if "name or service not known" in low or "temporary failure in name resolution" in low:
         return f"Нет интернета: не удаётся найти сервер профиля «{profile}»"
     if "network is unreachable" in low:
         return "Нет интернета"
+    if "rt netlink" in low or "rtnetlink" in low:
+        if "ip -6 route add" in low and ("no such device" in low or "invalid argument" in low):
+            match = re.search(r"(?im)\bip link set mtu (\d+) up dev\b", output or "")
+            if match and int(match.group(1)) < 1280:
+                return ("Не удалось настроить IPv6: MTU VPN меньше 1280. "
+                        "Проверьте MTU Wi-Fi и значение MTU, выданное роутером через DHCP. "
+                        "IPv6 в профиле не изменён.")
+            return ("Не удалось создать IPv6-маршрут VPN. "
+                    "Проверьте IPv6 на устройстве и сетевые настройки; профиль не изменён.")
     return f"Не удалось подключить профиль «{profile}». Проверьте файл профиля."
