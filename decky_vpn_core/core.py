@@ -792,6 +792,34 @@ def _table_off(content: str) -> str | None:
     return text if found else None
 
 
+# Match the official AmneziaVPN Linux desktop client's default tunnel MTU.
+# Mobile builds use 1280; Linux desktop uses 1376. Do not let awg-quick
+# derive an unusable IPv6 MTU from a malformed DHCP Wi-Fi MTU option.
+_AWG_DESKTOP_DEFAULT_MTU = 1376
+
+
+def _awg_runtime_config(content: str) -> str:
+    """Apply the desktop default MTU only to an AWG runtime config for 'up'.
+
+    Respect an explicit MTU in [Interface], do not touch saved profiles,
+    physical interfaces or IPv6 routing policy.
+    """
+    if not _is_awg_config(content):
+        return content
+    header = re.search(r"(?im)^[ \t]*\[Interface\][ \t]*(?:\r?\n|$)", content)
+    if header is None:
+        return content
+    start = header.end()
+    remaining = content[start:]
+    next_section = re.search(r"(?m)^[ \t]*\[[^]\r\n]+\][ \t]*(?:\r?\n|$)", remaining)
+    interface_body = remaining[:next_section.start()] if next_section else remaining
+    if re.search(r"(?im)^[ \t]*MTU[ \t]*=", interface_body):
+        return content
+    newline = "\r\n" if "\r\n" in content else "\n"
+    separator = "" if header.group().endswith("\n") else newline
+    return content[:start] + separator + f"MTU = {_AWG_DESKTOP_DEFAULT_MTU}{newline}" + remaining
+
+
 @contextlib.contextmanager
 def _quick_config(name: str, content: str, keep_shared_rules: bool = False):
     """

@@ -358,7 +358,13 @@ class LineEndingsOnConnect(ProfileFilesTest):
             self.assertIsNotNone(data, f"{tool} {action} got a file that does not exist: {arg}")
             self.assertNotIn(b"\r", data, f"{tool} {action} got a config with CR line ends")
             self.assertNotIn(BOM_BYTES, data, f"{tool} {action} got a config with a BOM")
-            self.assertEqual(wg_quick_entries(data.decode("utf-8")), wg_quick_entries(text))
+            expected = wg_quick_entries(text)
+            # AWG uses MTU=1376 for *up* in the temporary config only.
+            # The test must still reject any other added/removed/changed field.
+            if tool == "awg-quick" and action == "up" and not any(
+                    section == "[interface]" and key == "mtu" for section, key, _ in expected):
+                expected = [("[interface]", "mtu", "1376"), *expected]
+            self.assertEqual(wg_quick_entries(data.decode("utf-8")), expected)
         saved = raw(path)
         self.assertNotIn(b"\r", saved, "the saved profile was not rewritten with LF")
         self.assertFalse(saved.startswith(BOM_BYTES), "the saved profile still starts with a BOM")

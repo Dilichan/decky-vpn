@@ -134,7 +134,13 @@ class TunnelApiMixin:
             _release_dns_for_iface(leftover)
             _run(["ip", "link", "delete", "dev", leftover], timeout=10)
 
-        with _quick_config(name, content) as quick_path:
+        # AmneziaVPN's Linux client supplies MTU=1376 when no MTU is set.
+        # Make the same choice in the temporary AWG config; never change
+        # the saved profile or the system Wi-Fi MTU.
+        runtime_content = _awg_runtime_config(content) if tool == "awg-quick" else content
+        if runtime_content != content:
+            _debug("vpn.up.awg_default_mtu", name=name, mtu=_AWG_DESKTOP_DEFAULT_MTU)
+        with _quick_config(name, runtime_content) as quick_path:
             _debug("vpn.up.quick_path", name=name, quick_path=quick_path)
             rc, out, err = _run([tool, "up", str(quick_path)], timeout=20)
         if rc == 0:
