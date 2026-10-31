@@ -101,7 +101,13 @@ class RunConfigTest(HostTestCase):
         text = rec.data.decode("utf-8")
         self.assertNotIn("\r", text, f"{what}: CR line ends")
         self.assertNotIn("﻿", text, f"{what}: a BOM")
-        self.assertEqual(wg_quick_entries(text), wg_quick_entries(profile_text), f"{what}: not the profile's text")
+        expected = wg_quick_entries(profile_text)
+        # AWG `up` injects the official desktop default in the temporary
+        # runtime config only. Explicit profile MTUs must be respected.
+        if rec.tool == "awg-quick" and rec.action == "up" and not any(
+                section == "[interface]" and key == "mtu" for section, key, _ in expected):
+            expected = [("[interface]", "mtu", "1376"), *expected]
+        self.assertEqual(wg_quick_entries(text), expected, f"{what}: unexpected runtime config")
 
     def assert_run_dir_empty(self, after):
         left = sorted(os.listdir(RUN)) if os.path.isdir(RUN) else []
