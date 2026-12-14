@@ -1,6 +1,6 @@
 {
   "name": "decky-vpn",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "WireGuard / AmneziaVPN manager for Steam Deck (Decky Loader plugin)",
   "type": "module",
   "scripts": {

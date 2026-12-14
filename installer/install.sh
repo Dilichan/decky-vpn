@@ -23,6 +23,17 @@ TITLE="Decky VPN"
 
 # ── root phase ────────────────────────────────────────────────────────────────
 
+register_update_launchers() {
+  local home="$1" plugin="$2" uid user runtime
+  uid="$(stat -c %u -- "$home")" || return 1
+  [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
+  user="$(id -nu "$uid")" || return 1
+  runtime="/run/user/$uid"
+  runuser -u "$user" -- env -u XDG_DATA_HOME -u XDG_CONFIG_HOME "HOME=$home" \
+    "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" \
+    /usr/bin/python3 -I "$plugin/decky_vpn_core/desktop_launcher.py"
+}
+
 root_phase() {
   local stage="$1" user_home="$2" mode="${3:-}"
   local plugins="$user_home/homebrew/plugins"
@@ -83,6 +94,9 @@ root_phase() {
     for i in $(seq 1 20); do
       if systemctl is-active --quiet plugin_loader.service; then
         rm -rf "$swap"
+        if [[ "$mode" == "--update-only" ]] && ! register_update_launchers "$user_home" "$dest"; then
+          echo "Не удалось обновить ярлыки Decky VPN."
+        fi
         echo "Готово: $dest"
         return 0
       fi
@@ -209,13 +223,9 @@ if (( rc != 0 )); then
   die "Установка не удалась."
 fi
 
-data_home="${XDG_DATA_HOME:-}"
-[[ "$data_home" == /* ]] || data_home="$HOME/.local/share"
-app_dir="$data_home/applications"
-launcher="io.github.Dilichan.DeckyVPN.desktop"
-launcher_note="В Desktop Mode откройте Decky VPN из меню приложений KDE."
-if ! mkdir -p "$app_dir" || ! ln -sfnT "$HOME/homebrew/plugins/$PLUGIN_NAME/assets/$launcher" "$app_dir/$launcher"; then
-  launcher_note="Не удалось добавить Decky VPN в меню приложений KDE."
+launcher_note="В Desktop Mode откройте Decky VPN с рабочего стола или из раздела «Интернет» в меню KDE."
+if ! /usr/bin/python3 -I "$HOME/homebrew/plugins/$PLUGIN_NAME/decky_vpn_core/desktop_launcher.py"; then
+  launcher_note="Не удалось добавить ярлыки Decky VPN."
   echo "$launcher_note"
 fi
 

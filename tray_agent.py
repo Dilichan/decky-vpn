@@ -719,7 +719,7 @@ class VpnTray:
         def done(response: dict):
             if response.get("ok"):
                 self.notify("Decky VPN выключен",
-                            "Чтобы вернуть значок, откройте Decky VPN из меню приложений KDE.")
+                            "Откройте Decky VPN с рабочего стола или из раздела «Интернет» в меню KDE.")
                 self.quit()
             else:
                 self.notify("Не удалось выключить плагин", response.get("error") or "Decky VPN не отвечает")

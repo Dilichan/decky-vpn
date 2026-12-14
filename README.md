@@ -17,7 +17,7 @@
 | Где | Что открыть |
 | --- | --- |
 | **Gaming Mode** | Кнопка `⋯` → Decky → **Decky VPN**. Добавьте профиль, выберите его и включите VPN. |
-| **Desktop Mode** | Значок Decky VPN в трее. Если выключили плагин из трея, откройте **Decky VPN** из меню приложений KDE. |
+| **Desktop Mode** | Значок Decky VPN в трее. Если выключили плагин из трея, откройте **Decky VPN** с рабочего стола или в меню KDE → **Интернет**. |
 
 Поддерживаются клиентские `.conf` для WireGuard и AmneziaWG, включая AWG 3, а также файлы `.vpn` со ссылкой `vpn://`, если в неё вложен клиентский профиль этих протоколов. Для экспорта используйте меню **Поделиться VPN** в AmneziaVPN. [Форматы конфигураций Amnezia](https://docs.amnezia.org/documentation/supported-configuration-formats/)
 
