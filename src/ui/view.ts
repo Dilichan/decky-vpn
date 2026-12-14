@@ -10,6 +10,8 @@ export type BackendState =
   | "disabled" | "no_profiles" | "off" | "connecting" | "connected"
   | "no_response" | "reconnecting" | "blocked";
 
+export type UpdateStatus = { version: string | null; phase: "checking" | "installing" | null; failed?: boolean };
+
 export interface VpnStatus {
   connected: boolean;
   active_config: string | null;
@@ -21,6 +23,7 @@ export interface VpnStatus {
   vpn_on?: boolean;
   profile?: string | null;
   state?: BackendState;
+  update?: UpdateStatus;
 }
 
 /** Действие, которое сейчас выполняется из панели. */

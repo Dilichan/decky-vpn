@@ -1078,6 +1078,7 @@ class UserspaceTunnels:
                 if iface in self.daemons:
                     return 1, "", f"{tool}: `{iface}' already exists"
                 self.sysfs.add(iface, devtype="tun")
+                env.simulate_quick_ownership(path, iface)
                 directory = AMNEZIAWG_DIR if tool == "awg-quick" else WIREGUARD_DIR
                 peer = {**PEERS[0], "sec": 0}
                 body = lambda: uapi_body(peers=({**peer, "sec": int(self.clock.wall()) - 5},),  # noqa: E731

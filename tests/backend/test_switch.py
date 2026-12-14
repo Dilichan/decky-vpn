@@ -175,6 +175,7 @@ class VpnOff(SwitchTest):
     def test_takes_down_a_tunnel_that_is_up_with_the_switch_off(self):
         """SPEC-15.2: vpn_off takes the plugin's tunnel down whenever it is up."""
         self.host.ifaces = {"home"}  # the plugin's interface (SPEC-5.3), not brought up by this instance
+        self.host.owned_ifaces = {"home"}
         self.assertIs(self.vpn_off().get("ok"), True)
         self.assertEqual(self.host.ifaces, set())
 
@@ -236,6 +237,7 @@ class SelectProfile(SwitchTest):
     def test_switch_off_leaves_a_tunnel_that_is_up_alone(self):
         """SPEC-15.3: switch off -> "the tunnel is not touched", even if the plugin's tunnel is up."""
         self.host.ifaces = {"home"}  # up, but the switch is off
+        self.host.owned_ifaces = {"home"}
         mark = self.host.mark()
         res = self.select(self.work)
         self.assertIs(res.get("ok"), True, res)

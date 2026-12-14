@@ -360,10 +360,11 @@ class LineEndingsOnConnect(ProfileFilesTest):
             self.assertNotIn(BOM_BYTES, data, f"{tool} {action} got a config with a BOM")
             expected = wg_quick_entries(text)
             # AWG uses MTU=1376 for *up* in the temporary config only.
-            # The test must still reject any other added/removed/changed field.
             if tool == "awg-quick" and action == "up" and not any(
                     section == "[interface]" and key == "mtu" for section, key, _ in expected):
                 expected = [("[interface]", "mtu", "1376"), *expected]
+            if action == "up":
+                expected = [("[interface]", "preup", env.OWNERSHIP_HOOK.split(" = ", 1)[1]), *expected]
             self.assertEqual(wg_quick_entries(data.decode("utf-8")), expected)
         saved = raw(path)
         self.assertNotIn(b"\r", saved, "the saved profile was not rewritten with LF")

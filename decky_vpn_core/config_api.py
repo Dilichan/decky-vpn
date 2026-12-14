@@ -1,10 +1,14 @@
 """Config-management API methods exposed to the Decky frontend."""
 
+import asyncio
 import os
+import pwd
 import re
 import stat
+import subprocess
 from pathlib import Path
 
+from . import profile_io
 from .core import *
 
 # A WireGuard/AmneziaWG profile as wg-quick reads it: both section headers
@@ -14,6 +18,33 @@ _SECTION_RE = {name: re.compile(rf"(?m)^[ \t]*\[{name}\][ \t]*$") for name in ("
 
 def _looks_like_profile(content: str) -> bool:
     return all(regex.search(content) for regex in _SECTION_RE.values())
+
+
+def _read_import_profile(path: Path) -> str:
+    user = pwd.getpwnam(_DESKTOP_USER)
+    if os.geteuid() == user.pw_uid:
+        return _read_text_file(path, follow_symlinks=True)
+    if os.geteuid() != 0 or user.pw_uid == 0:
+        raise PermissionError(path)
+
+    # Open the file with the desktop UID and groups so directory permissions
+    # and ACLs are checked by the kernel on the same descriptor we read.
+    result = subprocess.run(
+        ["/usr/bin/python3", "-I", profile_io.__file__, str(path)],
+        user=user.pw_uid, group=user.pw_gid,
+        extra_groups=os.getgrouplist(user.pw_name, user.pw_gid),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={"LC_ALL": "C"}, timeout=4, check=False,
+    )
+    if result.returncode == profile_io.NOT_FOUND:
+        raise FileNotFoundError(path)
+    if result.returncode == profile_io.DENIED:
+        raise PermissionError(path)
+    if result.returncode == profile_io.TOO_LARGE:
+        raise ConfigFileError("file too large")
+    if result.returncode != 0 or len(result.stdout) > _MAX_CONFIG_BYTES:
+        raise ConfigFileError("not a readable profile")
+    return result.stdout.decode("utf-8")
 
 
 class ConfigApiMixin:
@@ -42,6 +73,8 @@ class ConfigApiMixin:
         """
         name = str(name or "")
         content = str(content or "")
+        if len(content) > _MAX_CONFIG_BYTES or len(content.encode("utf-8", errors="replace")) > _MAX_CONFIG_BYTES:
+            return {"ok": False, "error": "Файл слишком большой для профиля"}
         # Base name only, no path characters, no leading dot (hidden files are not listed).
         safe_name = re.sub(r"[^\w\-.]", "_", Path(name).name).lstrip(".") or "profile"
         protocol = _config_protocol(content, safe_name)
@@ -69,6 +102,8 @@ class ConfigApiMixin:
 
         try:
             content, source_kind, removed_empty = _normalize_config_content(content)
+        except ConfigFileError:
+            return {"ok": False, "error": "Недопустимое содержимое профиля"}
         except Exception as e:
             _debug("config.add.decode_fail", requested_name=name, error=_sanitize_output(str(e)))
             return {"ok": False, "error": "Не удалось прочитать ссылку vpn:// — скопируйте её заново"}
@@ -150,31 +185,17 @@ class ConfigApiMixin:
         source_path = Path(str(path or ""))
         _debug("config.import.start", basename=source_path.name, suffixes=source_path.suffixes)
         try:
-            fd = os.open(source_path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+            content = await asyncio.to_thread(_read_import_profile, source_path)
         except FileNotFoundError:
             return {"ok": False, "error": "Файл не найден"}
-        except (OSError, ValueError, TypeError) as e:  # ValueError: a NUL byte in the path
-            _debug("config.import.fail", basename=source_path.name, error=str(e))
-            return {"ok": False, "error": "Не удалось открыть файл"}
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                return {"ok": False, "error": "Это не файл профиля"}
-            if not _readable_by_desktop_user(info):
-                _debug("config.import.denied", basename=source_path.name, uid=info.st_uid, mode=oct(info.st_mode))
-                return {"ok": False, "error": "Нет доступа к файлу"}
-            # Read through the descriptor that was checked (/proc/self/fd/N),
-            # so the file cannot be swapped after the check.
-            content = _read_text_file(Path(f"/proc/self/fd/{fd}"), follow_symlinks=True)
-        except ConfigFileError as e:
-            _debug("config.import.fail", basename=source_path.name, error=str(e))
-            message = "Файл слишком большой для профиля" if "large" in str(e) else "Это не текстовый файл профиля"
-            return {"ok": False, "error": message}
-        except Exception as e:
-            _debug("config.import.fail", basename=source_path.name, error=str(e))
+        except PermissionError:
+            return {"ok": False, "error": "Нет доступа к файлу"}
+        except ConfigFileError as error:
+            if "large" in str(error):
+                return {"ok": False, "error": "Файл слишком большой для профиля"}
+            return {"ok": False, "error": "Это не текстовый файл профиля"}
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
             return {"ok": False, "error": "Не удалось прочитать файл"}
-        finally:
-            os.close(fd)
         result = await self.add_config(source_path.name, content)
         _debug("config.import.result", basename=source_path.name, result=result)
         return result

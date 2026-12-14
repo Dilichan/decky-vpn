@@ -82,6 +82,7 @@ class SelectedProfile(StatusTest):
         self.add("home.conf")
         work = self.add("work.conf")
         self.host.ifaces = {"work"}
+        self.host.owned_ifaces = {"work"}
         self.assertEqual(self.status()["profile"], work, "nothing saved")
         env.run(self.plugin.set_active_config("gone.conf"))
         self.assertEqual(self.status()["profile"], work, "saved choice is not a profile")
@@ -129,6 +130,7 @@ class SummaryState(StatusTest):
         """SPEC-9.5 rule 1 does not depend on the switch: a plugin tunnel that is up -> health state."""
         self.add("home.conf")
         self.host.ifaces = {"home"}
+        self.host.owned_ifaces = {"home"}
         self.handshake("home", self.recent())
         st = self.status()
         self.assertIs(st["vpn_on"], False, "precondition")
@@ -233,8 +235,9 @@ class TunnelHealth(StatusTest):
         self.assertEqual(self.state_at(NO_HANDSHAKE_WINDOW + 1, second_up), "no_response")
 
     def test_window_starts_when_the_plugin_first_sees_the_tunnel(self):
-        """SPEC-9.6: a tunnel the plugin did not bring up counts from the moment the plugin first sees it."""
+        """SPEC-9.6: a marked tunnel from before a plugin restart counts from first sight."""
         self.host.ifaces = {"home"}  # already up (e.g. before a plugin restart)
+        self.host.owned_ifaces = {"home"}
         self.handshake("home", 0)
         self.clock.advance(100)       # up for a while, nobody asked
         seen_at = self.clock.now

@@ -1,0 +1,156 @@
+name: Release AmneziaWG update
+
+on:
+  schedule:
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the update to GitHub Releases
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amnezia-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check upstream versions
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pending="$(git log --first-parent --format=%s -1 -E --grep='^Release AmneziaWG bundle v[0-9]+\.[0-9]+\.[0-9]+$')"
+          if [[ -n "$pending" ]]; then
+            tag="${pending##* }"
+            git rev-parse --verify "refs/tags/$tag^{commit}"
+            published="$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' \
+              --jq ".[] | select(.tag_name == \"$tag\" and (.draft | not)) | .tag_name")"
+            if [[ -z "$published" ]]; then
+              echo "pending=$tag" >> "$GITHUB_OUTPUT"
+              echo "build=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          python3 scripts/update-amnezia.py > "$RUNNER_TEMP/amnezia.json"
+          cat "$RUNNER_TEMP/amnezia.json"
+          if [[ "$(cat "$RUNNER_TEMP/amnezia.json")" != '{}' ]]; then
+            echo "update=true" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: steps.plan.outputs.update == 'true'
+        with:
+          go-version: '1.25.x'
+          cache: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: steps.plan.outputs.build == 'true'
+        with:
+          node-version: '22'
+
+      - name: Build and test installer
+        if: steps.plan.outputs.build == 'true'
+        id: package
+        env:
+          PENDING: ${{ steps.plan.outputs.pending }}
+        run: |
+          base="$(git rev-parse HEAD)"
+          out="$RUNNER_TEMP/decky-release"
+          mkdir "$out"
+          if [[ -n "$PENDING" ]]; then
+            tag="$PENDING"
+            git checkout --detach "refs/tags/$tag"
+            git log -1 --format=%b > "$out/notes.md"
+          else
+            python3 scripts/update-amnezia.py --apply "$RUNNER_TEMP/amnezia.json" --notes "$out/notes.md"
+            tag="v$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              echo "Tag $tag already exists" >&2
+              exit 1
+            fi
+          fi
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils
+          npm install --global pnpm@9.15.9
+          pnpm install --frozen-lockfile
+          scripts/build-installer.sh --output-dir "$out"
+          if [[ -z "$PENDING" ]]; then
+            git add package.json bin/amneziawg-go bin/awg bin/awg-quick
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Release AmneziaWG bundle $tag" -m "$(cat "$out/notes.md")"
+            git tag "$tag"
+            git bundle create "$out/source.bundle" "refs/tags/$tag" "^$base"
+          fi
+          git rev-parse HEAD > "$out/commit"
+          (cd "$out" && sha256sum "DeckyVPN-${tag#v}.desktop" > SHA256SUMS)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.package.outputs.tag != ''
+        with:
+          name: amnezia-release
+          path: ${{ runner.temp }}/decky-release
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: needs.build.outputs.tag != '' && (github.event_name == 'schedule' || inputs.publish)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: amnezia-release
+          path: ${{ runner.temp }}/decky-release
+
+      - name: Push source and publish installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          out="$RUNNER_TEMP/decky-release"
+          asset="DeckyVPN-${TAG#v}.desktop"
+          (cd "$out" && sha256sum --check SHA256SUMS)
+          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+            git fetch "$out/source.bundle" "refs/tags/$TAG:refs/tags/$TAG"
+            [[ "$(git rev-parse "$TAG^{commit}")" == "$(cat "$out/commit")" ]]
+            git push --atomic origin "refs/tags/$TAG:refs/heads/$DEFAULT_BRANCH" "refs/tags/$TAG"
+          fi
+          [[ "$(git rev-parse "$TAG^{commit}")" == "$(cat "$out/commit")" ]]
+
+          releases="$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .draft")"
+          case "$releases" in
+            false) exit 0 ;;
+            true) ;;
+            '') gh release create "$TAG" --draft --verify-tag --title "Decky VPN $TAG" --notes-file "$out/notes.md" ;;
+            *) exit 1 ;;
+          esac
+          gh release upload "$TAG" "$out/$asset" "$out/SHA256SUMS" --clobber
+          gh release edit "$TAG" --draft=false --latest

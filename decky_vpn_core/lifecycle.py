@@ -80,7 +80,7 @@ class LifecycleMixin:
         # on (e.g. after a Decky restart or a reboot). With it off, nothing of
         # the plugin may keep running.
         if not plugin_enabled:
-            owned_on_start = _get_active_ifaces(timeout=1, include_tool_show=False) & _plugin_iface_candidates()
+            owned_on_start = _owned_vpn_ifaces(_get_active_ifaces(timeout=1, include_tool_show=False))
             _debug("startup.plugin_disabled", owned_on_start=sorted(owned_on_start), vpn_wanted=_vpn_wanted())
             if _vpn_wanted() or owned_on_start:
                 await self._teardown_plugin_tunnels_locked("startup.plugin_disabled", quick=True)
@@ -102,7 +102,7 @@ class LifecycleMixin:
             self._watchdog_task = None
         self._stop_tray_agent(reason="unload")
         await self._stop_tray_server()
-        owned_fast = _get_active_ifaces(timeout=1, include_tool_show=False) & _plugin_iface_candidates()
+        owned_fast = _owned_vpn_ifaces(_get_active_ifaces(timeout=1, include_tool_show=False))
         wanted = _vpn_wanted()
         _debug(
             "unload.start",
@@ -118,7 +118,7 @@ class LifecycleMixin:
             await self._teardown_plugin_tunnels_locked("unload", quick=True, keep_vpn_wanted=True)
         else:
             _debug("unload.skip", reason="no_plugin_owned_tunnel")
-        remaining_owned = _get_active_ifaces(timeout=1, include_tool_show=False) & _plugin_iface_candidates()
+        remaining_owned = _owned_vpn_ifaces(_get_active_ifaces(timeout=1, include_tool_show=False))
         _debug("unload.finish", remaining_owned=sorted(remaining_owned))
         decky.logger.info("decky-vpn unloaded")
 
@@ -243,9 +243,8 @@ class LifecycleMixin:
 
         configs = await self.list_configs()
         active = _get_active_ifaces()
-        candidates = _plugin_iface_candidates(configs)
-        ours = active & candidates
-        foreign = active - candidates
+        ours = _owned_vpn_ifaces(active)
+        foreign = active - ours
         if foreign and (ours or wanted):
             self._resume_pending = False
             await self._step_aside(foreign, "watchdog.other_vpn", tunnel_up=bool(ours))
@@ -257,7 +256,7 @@ class LifecycleMixin:
         if not name or name not in configs:
             return
         proxy_up = _iface_from_name(name) in _proxy_running_names()
-        tunnel_ifaces = _config_iface_candidates(name) & active
+        tunnel_ifaces = _config_iface_candidates(name) & ours
 
         if self._resume_pending:
             # After a sleep a userspace tunnel keeps its old session, which the

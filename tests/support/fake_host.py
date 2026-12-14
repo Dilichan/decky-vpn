@@ -149,6 +149,7 @@ class FakeHost:
 
     def reset(self):
         self.ifaces = set()          # interfaces that are up
+        self.owned_ifaces = set()    # aliases installed by the plugin's PreUp hook
         self.drop_at = {}            # iface -> virtual time at which it goes away by itself
         self.events = []             # (virtual time, action) — see at()
         self.commands = []           # argv of every _run() call
@@ -192,6 +193,7 @@ class FakeHost:
     def install(self, stack):
         stack.enter_context(env.patched("_run", self.run))
         stack.enter_context(env.patched("_get_active_ifaces", self.active_ifaces))
+        stack.enter_context(env.patched("_is_owned_vpn_iface", lambda iface: iface in self.owned_ifaces and iface in self.ifaces))
         stack.enter_context(env.patched("_mode_evidence", self.mode_evidence))
         stack.enter_context(env.patched("_tool_available", lambda *a, **k: True))
         return self
@@ -208,6 +210,7 @@ class FakeHost:
     def drop(self, iface):
         """The interface goes away without the plugin (the tunnel dropped, the other VPN quit)."""
         self.ifaces.discard(iface)
+        self.owned_ifaces.discard(iface)
         self.drop_at.pop(iface, None)
 
     # ── what the tests look at ───────────────────────────────────────────────
@@ -332,6 +335,8 @@ class FakeHost:
             if not connects:
                 return 1, "", self.UNREACHABLE
             self.ifaces.add(iface)
+            if env.OWNERSHIP_HOOK in content.splitlines():
+                self.owned_ifaces.add(iface)
             if self.up_lifetime is not None:
                 self.drop_at[iface] = self.now() + self.up_lifetime
             return 0, "", ""

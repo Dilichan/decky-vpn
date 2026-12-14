@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+import socket
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -221,10 +223,11 @@ class TrayBridgeMixin:
         self._tray_process = None
 
     async def _tray_status(self) -> dict:
-        status = await self.get_status()
+        configs = await self.list_configs()
+        status = self._status_for_configs(configs)
         return {
             "ok": True,
-            "configs": await self.list_configs(),
+            "configs": configs,
             "selected": status.get("profile"),
             "status": status,
             "plugin_enabled": status.get("plugin_enabled"),
@@ -258,6 +261,18 @@ class TrayBridgeMixin:
     async def _handle_tray_client(self, reader, writer):
         """Handle one tray JSON-lines client connection."""
         try:
+            peer = writer.get_extra_info("socket")
+            if peer is None:
+                return
+            try:
+                credentials = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+                _, uid, _ = struct.unpack("3i", credentials)
+            except (OSError, struct.error):
+                return
+            if uid not in (0, _desktop_uid()):
+                await self._send_tray_response(writer, {"ok": False, "error": "Нет доступа к Decky VPN."})
+                return
+
             while not reader.at_eof():
                 try:
                     line = await asyncio.wait_for(reader.readline(), timeout=_TRAY_CLIENT_READ_TIMEOUT_SEC)
@@ -266,12 +281,7 @@ class TrayBridgeMixin:
                     break
                 except ValueError as e:
                     _debug("tray.client.read_error", error=str(e))
-                    response = {"ok": False, "error": "request too large"}
-                    writer.write((json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8"))
-                    try:
-                        await asyncio.wait_for(writer.drain(), timeout=_TRAY_CLIENT_WRITE_TIMEOUT_SEC)
-                    except Exception:
-                        pass
+                    await self._send_tray_response(writer, {"ok": False, "error": "request too large"})
                     break
                 if not line:
                     break
@@ -290,6 +300,16 @@ class TrayBridgeMixin:
                             response = await self._tray_select_config(str(request.get("name", "")))
                         elif action == "disable_plugin":
                             response = await self._tray_disable_plugin()
+                        elif action == "enable_plugin":
+                            if not _plugin_enabled():
+                                # The previous tray agent may still be finishing its disable request.
+                                self._stop_tray_agent(reason="launcher.reenable")
+                                self._reset_tray_backoff()
+                            response = await self.set_plugin_enabled(True)
+                        elif action == "check_updates":
+                            response = await self.check_updates()
+                        elif action == "install_update":
+                            response = await self.install_update(str(request.get("version", "")))
                         elif action == "log":
                             event = str(request.get("event", "event"))
                             details = request.get("details")
@@ -299,11 +319,7 @@ class TrayBridgeMixin:
                             response = {"ok": False, "error": f"unknown action: {action}"}
                     except Exception as e:
                         response = {"ok": False, "error": str(e)}
-                writer.write((json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8"))
-                try:
-                    await asyncio.wait_for(writer.drain(), timeout=_TRAY_CLIENT_WRITE_TIMEOUT_SEC)
-                except asyncio.TimeoutError:
-                    _debug("tray.client.write_timeout")
+                if not await self._send_tray_response(writer, response):
                     break
         finally:
             try:
@@ -311,3 +327,11 @@ class TrayBridgeMixin:
                 await writer.wait_closed()
             except Exception:
                 pass
+
+    async def _send_tray_response(self, writer, response: dict) -> bool:
+        try:
+            writer.write((json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8"))
+            await asyncio.wait_for(writer.drain(), timeout=_TRAY_CLIENT_WRITE_TIMEOUT_SEC)
+            return True
+        except (asyncio.TimeoutError, OSError):
+            return False

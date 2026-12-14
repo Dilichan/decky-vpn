@@ -20,12 +20,11 @@ VERSION="@VERSION@"
 PAYLOAD_SHA256="@PAYLOAD_SHA256@"
 PLUGIN_NAME="decky-vpn"
 TITLE="Decky VPN"
-TEMP_PASSWORD="Decky!"   # the official Decky installer uses the same temporary password
 
 # ── root phase ────────────────────────────────────────────────────────────────
 
 root_phase() {
-  local stage="$1" user_home="$2"
+  local stage="$1" user_home="$2" mode="${3:-}"
   local plugins="$user_home/homebrew/plugins"
   local dest="$plugins/$PLUGIN_NAME"
   local src="$stage/$PLUGIN_NAME"
@@ -36,41 +35,74 @@ root_phase() {
   [[ -d "$src" && -f "$src/plugin.json" ]] || fail "распакованный плагин не найден: $src"
   [[ -d "$plugins" ]] || fail "нет каталога плагинов Decky: $plugins"
 
+  # Keep the working copies on the plugin filesystem. Decky only scans
+  # plugin.json directly inside each plugin folder.
+  local lock swap
+  exec {lock}<"$plugins" || fail "не удалось открыть каталог плагинов"
+  flock -n "$lock" || fail "другая установка уже выполняется"
+  if [[ "$mode" == "--update-only" ]]; then
+    local installed
+    installed="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$dest/package.json" | head -n1)"
+    [[ "$installed" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$installed" != "$VERSION" &&
+       "$(printf '%s\n%s\n' "$installed" "$VERSION" | sort -V | tail -n1)" == "$VERSION" ]] ||
+      fail "найденный выпуск больше не новее установленного"
+  fi
+  swap="$(mktemp -d "$plugins/.decky-vpn-install.XXXXXX")" || fail "не удалось создать временный каталог"
+
   echo "Копирование файлов…"
-  rm -rf "$dest.new" "$dest.old"
-  cp -a "$src" "$dest.new" || fail "не удалось скопировать плагин"
-  chown -R root:root "$dest.new"
-  find "$dest.new" -type d -exec chmod 755 {} +
-  find "$dest.new" -type f -exec chmod 644 {} +
-  chmod 755 "$dest.new"/bin/*
-
-  # Swap: the old version disappears only once the new one is in place.
-  if [[ -e "$dest" ]]; then
-    mv "$dest" "$dest.old" || fail "не удалось убрать старую версию"
+  if ! cp -a "$src" "$swap/new" ||
+     ! chown -R root:root "$swap/new" ||
+     ! find "$swap/new" -type d -exec chmod 755 {} + ||
+     ! find "$swap/new" -type f -exec chmod 644 {} + ||
+     ! chmod 755 "$swap/new"/bin/*; then
+    rm -rf "$swap"
+    fail "не удалось подготовить файлы плагина"
   fi
-  if ! mv "$dest.new" "$dest"; then
-    [[ -e "$dest.old" ]] && mv "$dest.old" "$dest"
-    fail "не удалось поставить новую версию (старая возвращена)"
-  fi
-  rm -rf "$dest.old"
-
-  echo "Перезапуск Decky Loader…"
-  systemctl restart plugin_loader.service || fail "не удалось перезапустить plugin_loader"
-  local i
-  for i in $(seq 1 20); do
-    systemctl is-active --quiet plugin_loader.service && break
-    sleep 0.5
-  done
-  systemctl is-active --quiet plugin_loader.service || fail "plugin_loader не запустился"
 
   echo "Проверка бинарников…"
-  "$dest/bin/awg" --version >/dev/null 2>&1 || fail "bin/awg не запускается на этой системе"
-  "$dest/bin/amneziawg-go" --version >/dev/null 2>&1 || fail "bin/amneziawg-go не запускается на этой системе"
-  echo "Готово: $dest"
+  if ! "$swap/new/bin/awg" --version >/dev/null 2>&1 || ! "$swap/new/bin/amneziawg-go" --version >/dev/null 2>&1; then
+    rm -rf "$swap"
+    fail "инструменты AmneziaWG не запускаются на этой системе"
+  fi
+
+  if [[ -e "$dest" ]] && ! mv "$dest" "$swap/old"; then
+    rm -rf "$swap"
+    fail "не удалось убрать старую версию"
+  fi
+  if ! mv "$swap/new" "$dest"; then
+    if [[ -e "$swap/old" ]]; then
+      mv "$swap/old" "$dest" || fail "не удалось вернуть предыдущую версию из $swap/old"
+    fi
+    rm -rf "$swap"
+    fail "не удалось поставить новую версию"
+  fi
+
+  echo "Перезапуск Decky Loader…"
+  local i
+  if systemctl restart plugin_loader.service; then
+    for i in $(seq 1 20); do
+      if systemctl is-active --quiet plugin_loader.service; then
+        rm -rf "$swap"
+        echo "Готово: $dest"
+        return 0
+      fi
+      sleep 0.5
+    done
+  fi
+
+  rm -rf "$dest"
+  if [[ -e "$swap/old" ]]; then
+    mv "$swap/old" "$dest" || fail "не удалось вернуть предыдущую версию из $swap/old"
+    rm -rf "$swap"
+    systemctl restart plugin_loader.service || fail "предыдущая версия возвращена, но Decky Loader не запустился"
+  else
+    rm -rf "$swap"
+  fi
+  fail "не удалось запустить Decky Loader с новой версией"
 }
 
 if [[ "${1:-}" == "--root-phase" ]]; then
-  root_phase "${2:?stage}" "${3:?user home}"
+  root_phase "${2:?stage}" "${3:?user home}" "${4:-}"
   exit $?
 fi
 
@@ -78,10 +110,9 @@ fi
 
 DESKTOP_FILE="${1:-}"
 SELF="$0"
-LOG="/tmp/deckyvpn-install-$(date +%Y%m%d-%H%M%S).log"
+LOG="$(mktemp /tmp/deckyvpn-install-XXXXXXXX.log)" || exit 1
 STAGE=""
 PASS=""
-TEMP_PASS_SET=0
 
 exec > >(tee -a "$LOG") 2>&1
 
@@ -101,10 +132,6 @@ confirm() {
 }
 
 cleanup() {
-  if (( TEMP_PASS_SET )); then
-    printf '%s\n' "$TEMP_PASSWORD" | sudo -S -k passwd -d "$USER" >/dev/null 2>&1 \
-      && echo "Временный пароль удалён."
-  fi
   [[ -n "$STAGE" ]] && rm -rf "$STAGE"
 }
 trap cleanup EXIT
@@ -124,12 +151,8 @@ get_password() {
   local status
   status="$(passwd -S "$USER" 2>/dev/null | awk '{print $2}')"
   if [[ "$status" == "NP" ]]; then
-    confirm "У пользователя $USER не задан пароль администратора.\n\nКак и установщик Decky, установщик временно поставит пароль «$TEMP_PASSWORD» и уберёт его, когда закончит.\n\nПродолжить?" || return 1
-    yes "$TEMP_PASSWORD" | passwd "$USER" >/dev/null 2>&1 \
-      || { say_error "Не удалось временно задать пароль."; return 1; }
-    TEMP_PASS_SET=1
-    PASS="$TEMP_PASSWORD"
-    return 0
+    say_error "У пользователя $USER не задан пароль. Задайте свой пароль командой passwd в Konsole и снова запустите установщик."
+    return 1
   fi
 
   while :; do
@@ -186,8 +209,18 @@ if (( rc != 0 )); then
   die "Установка не удалась."
 fi
 
+data_home="${XDG_DATA_HOME:-}"
+[[ "$data_home" == /* ]] || data_home="$HOME/.local/share"
+app_dir="$data_home/applications"
+launcher="io.github.Dilichan.DeckyVPN.desktop"
+launcher_note="В Desktop Mode откройте Decky VPN из меню приложений KDE."
+if ! mkdir -p "$app_dir" || ! ln -sfnT "$HOME/homebrew/plugins/$PLUGIN_NAME/assets/$launcher" "$app_dir/$launcher"; then
+  launcher_note="Не удалось добавить Decky VPN в меню приложений KDE."
+  echo "$launcher_note"
+fi
+
 echo "Decky VPN $VERSION установлен."
 if have_gui; then
-  zen --info --width=420 --text="Decky VPN $VERSION установлен.\n\nВ Gaming Mode откройте меню «…» → Decky → VPN."
+  zen --info --width=420 --text="Decky VPN $VERSION установлен.\n\n$launcher_note\n\nВ Gaming Mode откройте меню «…» → Decky → VPN."
 fi
 exit 0

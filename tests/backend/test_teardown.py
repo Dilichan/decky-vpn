@@ -18,6 +18,7 @@ from tests.support import env  # noqa: F401  (must stay the first import)
 import contextlib
 import os
 import unittest
+from pathlib import Path
 
 from decky_vpn_core import core
 
@@ -53,6 +54,7 @@ class FakeSystem:
 
     def __init__(self, ifaces=()):
         self.ifaces = set(ifaces)
+        self.owned_ifaces = set()
         self.commands = []
         self.fail_quick_down = False
 
@@ -66,18 +68,22 @@ class FakeSystem:
                 if iface in self.ifaces:
                     return 1, "", f"{tool}: `{iface}' already exists"
                 self.ifaces.add(iface)
+                if env.OWNERSHIP_HOOK in Path(argv[2]).read_text().splitlines():
+                    self.owned_ifaces.add(iface)
                 return 0, "", ""
             if self.fail_quick_down:
                 return 1, "", "RTNETLINK answers: Operation not permitted (simulated)"
             if iface not in self.ifaces:
                 return 1, "", f"{tool}: `{iface}' is not a WireGuard interface"
             self.ifaces.discard(iface)
+            self.owned_ifaces.discard(iface)
             return 0, "", ""
         if tool == "ip" and "link" in argv and ("delete" in argv or "del" in argv):
             iface = argv[argv.index("dev") + 1] if "dev" in argv[:-1] else argv[-1]
             if iface not in self.ifaces:
                 return 1, "", f'Cannot find device "{iface}"'
             self.ifaces.discard(iface)
+            self.owned_ifaces.discard(iface)
             return 0, "", ""
         return 0, "", ""
 
@@ -90,6 +96,7 @@ class FakeSystem:
     def install(self, stack):
         stack.enter_context(env.patched("_run", self.run))
         stack.enter_context(env.patched("_get_active_ifaces", self.active_ifaces))
+        stack.enter_context(env.patched("_is_owned_vpn_iface", lambda iface: iface in self.owned_ifaces and iface in self.ifaces))
         stack.enter_context(env.patched("_mode_evidence", lambda *a, **k: dict(GAMING_MODE)))
         stack.enter_context(env.patched("_tool_available", lambda *a, **k: True))
         return self

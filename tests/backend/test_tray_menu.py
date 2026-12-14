@@ -49,7 +49,7 @@ TOGGLE_OFF_LABEL = "Отключить VPN"                                     
 TOGGLE_ON_LABEL = "Подключить VPN"                                            # SPEC-16.5
 ICONS = ("connected", "disconnected", "busy", "warning", "disabled")          # SPEC-12.9
 ITEM_KINDS = ("status", "separator", "action", "profile")                     # SPEC-16.2
-ACTIONS = ("toggle", "disable_plugin")                                        # SPEC-16.2
+ACTIONS = ("toggle", "check_updates", "install_update", "disable_plugin")                       # SPEC-16.2
 # SPEC-16.2: the action in progress — turn the VPN on / off, switch or select a
 # profile, turn the plugin off.
 BUSY = ("on", "off", "switch", "select", "plugin")
@@ -334,16 +334,23 @@ class MenuStructure(TrayTestCase):
 
     def test_no_other_lines(self):
         """SPEC-16.3 / SPEC-16.4 / SPEC-16.6: apart from separators the menu is exactly the status line,
-        the toggle, one item per profile (two or more profiles) and "disable plugin"."""
+        the toggle, profiles when there are two or more, and the update and disable actions."""
         for what, state, busy in all_cases():
             with self.subTest(case=what):
                 items = self.menu(state, busy)
                 configs = (state or {}).get("configs") or []
                 got = sorted((i.get("kind"), i.get("action") or i.get("name") or "")
                              for i in items if i.get("kind") != "separator")
-                expected = sorted([("status", ""), ("action", "toggle"), ("action", "disable_plugin")]
+                expected = sorted([("status", ""), ("action", "toggle"), ("action", "check_updates"),
+                                   ("action", "disable_plugin")]
                                   + ([("profile", c) for c in configs] if len(configs) >= 2 else []))
                 self.assertEqual(got, expected)
+
+    def test_update_check_disables_only_its_own_menu_item(self):
+        state = bridge_status("off")
+        checking = self.tray.menu_model(state, checking_updates=True)
+        self.assertFalse(self.actions(checking, "check_updates")[0]["enabled"])
+        self.assertTrue(self.actions(checking, "toggle")[0]["enabled"])
 
     def test_no_interface_name_of_the_plugin_tunnel(self):
         """SPEC-16.3: interface names from active_ifaces are not shown. An interface name that differs
@@ -375,16 +382,21 @@ class MenuStructure(TrayTestCase):
                         for banned in ("обновить статус", "закрыть значок трея"):
                             self.assertNotIn(banned, text.lower(), f"item {item!r}")
 
-    def test_exactly_one_toggle_and_disable_plugin_last(self):
-        """SPEC-16.4: exactly one `toggle` and one `disable_plugin`; `disable_plugin` is the last item."""
-        for what, state, busy in all_cases():
-            with self.subTest(case=what):
-                items = self.menu(state, busy)
-                self.assertEqual(len(self.actions(items, "toggle")), 1, f"{items!r}")
-                self.assertEqual(len(self.actions(items, "disable_plugin")), 1, f"{items!r}")
-                last = items[-1]
-                self.assertEqual((last.get("kind"), last.get("action")), ("action", "disable_plugin"),
-                                 f"last item is {last!r}")
+    def test_check_moves_to_the_top_as_install_when_a_version_is_found(self):
+        state = bridge_status("off")
+        items = self.menu(state)
+        self.assertEqual(items[-1]["action"], "check_updates")
+        self.assertFalse(self.actions(items, "install_update"))
+
+        state["status"]["update"] = {"version": "1.4.0", "phase": None}
+        items = self.menu(state)
+        self.assertEqual(items[1]["action"], "install_update")
+        self.assertIn("1.4.0", items[1]["label"])
+        self.assertEqual(items[-1]["action"], "disable_plugin")
+        self.assertFalse(self.actions(items, "check_updates"))
+
+        state["status"]["update"]["phase"] = "installing"
+        self.assertFalse(self.menu(state)[1]["enabled"])
 
 
 # ── SPEC-16.5: the VPN toggle ─────────────────────────────────────────────────

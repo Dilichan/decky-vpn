@@ -8,6 +8,21 @@ export const COPY = {
   // ─── Название ─────────────────────────────────────────────────────────────
   pluginName: 'DECKY VPN',
 
+  update: {
+    title: 'Обновление Decky VPN',
+    check: 'Проверить обновления',
+    checking: 'Проверяем обновления…',
+    installing: 'Обновление…',
+    install: (version: string) => `Обновить до ${version}`,
+    confirm: 'Обновить',
+    confirmMessage: (version: string) => `Установить Decky VPN ${version}? Decky Loader перезапустится.`,
+    cancel: 'Отмена',
+    current: 'Новый выпуск не найден.',
+    started: 'Установка запущена. Decky Loader перезапустится.',
+    error: 'Не удалось выполнить обновление.',
+    retry: 'Установка не завершилась. Попробуйте ещё раз.',
+  },
+
   // ─── Переключатель VPN ────────────────────────────────────────────────────
   vpn: {
     label: 'VPN',

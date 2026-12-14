@@ -100,12 +100,12 @@ class TunnelApiMixin:
 
         configs = await self.list_configs()
         active_ifaces = _get_active_ifaces()
-        plugin_candidates = _plugin_iface_candidates(configs)
-        external_ifaces = active_ifaces - plugin_candidates
+        owned_ifaces = _owned_vpn_ifaces(active_ifaces)
+        external_ifaces = active_ifaces - owned_ifaces
         _debug(
             "vpn.up.active_ifaces",
             active_ifaces=sorted(active_ifaces),
-            plugin_candidates=sorted(plugin_candidates),
+            owned_ifaces=sorted(owned_ifaces),
             external_ifaces=sorted(external_ifaces),
             target_iface=target_iface,
         )
@@ -115,24 +115,22 @@ class TunnelApiMixin:
             return {"ok": False, "error": msg}
 
         for conf_name in configs:
-            ifaces = _config_iface_candidates(conf_name)
-            if not (ifaces & active_ifaces):
+            iface = _iface_from_name(conf_name)
+            if iface not in owned_ifaces:
                 continue
             try:
                 other_content, _, _ = _normalize_config_content(_read_config(conf_name))
                 other_tool = _quick_cmd_for(other_content)
                 decky.logger.info(f"vpn_up: tearing down existing tunnel {conf_name}")
-                _debug("vpn.up.teardown_existing", conf_name=conf_name, ifaces=sorted(ifaces), tool=other_tool,
+                _debug("vpn.up.teardown_existing", conf_name=conf_name, iface=iface, tool=other_tool,
                        restart=(conf_name == Path(name).name))
                 with _quick_config(conf_name, other_content) as other_quick_path:
-                    _run([other_tool, "down", str(other_quick_path)], timeout=20)
+                    if _is_owned_vpn_iface(iface):
+                        _run([other_tool, "down", str(other_quick_path)], timeout=20)
             except Exception as e:
                 _debug("vpn.up.teardown_fail", conf_name=conf_name, error=str(e))
 
-        for leftover in (_get_active_ifaces() & (plugin_candidates | {target_iface})):
-            _debug("vpn.up.force_del", iface=leftover, is_target=(leftover == target_iface))
-            _release_dns_for_iface(leftover)
-            _run(["ip", "link", "delete", "dev", leftover], timeout=10)
+        _delete_ifaces(_owned_vpn_ifaces(), "vpn.up", timeout=10)
 
         # AmneziaVPN's Linux client supplies MTU=1376 when no MTU is set.
         # Make the same choice in the temporary AWG config; never change
@@ -140,7 +138,7 @@ class TunnelApiMixin:
         runtime_content = _awg_runtime_config(content) if tool == "awg-quick" else content
         if runtime_content != content:
             _debug("vpn.up.awg_default_mtu", name=name, mtu=_AWG_DESKTOP_DEFAULT_MTU)
-        with _quick_config(name, runtime_content) as quick_path:
+        with _quick_config(name, runtime_content, mark_owned=True) as quick_path:
             _debug("vpn.up.quick_path", name=name, quick_path=quick_path)
             rc, out, err = _run([tool, "up", str(quick_path)], timeout=20)
         if rc == 0:
@@ -190,19 +188,19 @@ class TunnelApiMixin:
         if not _tool_available(tool):
             return {"ok": False, "error": f"Не найден {tool} — переустановите плагин"}
 
-        foreign = _foreign_vpn_ifaces()
-        with _quick_config(name, content, keep_shared_rules=bool(foreign)) as quick_path:
-            _debug("vpn.down.quick_path", name=name, quick_path=quick_path, foreign=sorted(foreign))
-            rc, out, err = _run([tool, "down", str(quick_path)], timeout=20)
+        rc, out, err = 0, "", ""
+        iface = _iface_from_name(name)
+        if _is_owned_vpn_iface(iface):
+            foreign = _foreign_vpn_ifaces()
+            with _quick_config(name, content, keep_shared_rules=bool(foreign)) as quick_path:
+                _debug("vpn.down.quick_path", name=name, quick_path=quick_path, foreign=sorted(foreign))
+                if _is_owned_vpn_iface(iface):
+                    rc, out, err = _run([tool, "down", str(quick_path)], timeout=20)
         if rc != 0:
-            candidates = _config_iface_candidates(name) | {_setting_get("active_iface")}
-            remaining = _get_active_ifaces() & {iface for iface in candidates if iface}
+            remaining = _owned_vpn_ifaces() & {iface}
             _debug("vpn.down.fallback", failed_rc=rc, stderr=err, remaining=sorted(remaining))
-            for ext_iface in remaining:
-                _release_dns_for_iface(ext_iface)
-                rc2, _, err2 = _run(["ip", "link", "delete", "dev", ext_iface], timeout=10)
-                _debug("vpn.down.force_del", iface=ext_iface, rc=rc2, err=err2)
-            if not (_get_active_ifaces() & {iface for iface in candidates if iface}):
+            _delete_ifaces(remaining, "vpn.down", timeout=10)
+            if not _is_owned_vpn_iface(iface):
                 rc = 0
                 out = f"force-removed: {sorted(remaining)}"
                 err = ""

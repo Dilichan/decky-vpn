@@ -7,14 +7,8 @@ could read: a regular file — not a FIFO, directory or device, and a FIFO must
 not block the call — of at most 256 KiB, with read permission for that user by
 the owner/group/other bits. Otherwise ok False and nothing is saved.
 
-In the tests DECKY_USER is the user running them (tests/support/env.py) and
-the test process is not root, so for the user's own files the kernel enforces
-the owner bits as well; those cases pass either way. To see the plugin's own
-check, DesktopUserPermission makes the desktop user `nobody` (DECKY_USER and
-the plugin's copy of it): a 0600 file of the test user is then readable by the
-process but not by the desktop user — the situation of root. Every import runs
-under a timeout guard, so a call that blocks on a FIFO fails instead of
-hanging the run.
+The file is opened with the desktop user's credentials. The tests check
+bounded reads and the credentials supplied by the root backend.
 """
 
 from tests.support import env  # noqa: F401  (must stay the first import)
@@ -26,9 +20,10 @@ import shutil
 import socket
 import stat
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 
-from decky_vpn_core import core
+from decky_vpn_core import config_api, core, profile_io
 from tests.support.fake_host import AWG_CONF, WG_CONF
 from tests.support.fs_probes import CYRILLIC, call_with_timeout, config_keys, release_fifo_reader
 
@@ -44,25 +39,6 @@ def padded_profile(size):
         body += b"\n" if chunk == 1 else b"#" + b"x" * (chunk - 2) + b"\n"
     assert len(body) == size
     return body
-
-
-@contextlib.contextmanager
-def desktop_user(name):
-    """Make `name` the desktop user Decky reports (DECKY_USER) for the duration."""
-    saved = os.environ.get("DECKY_USER")
-    os.environ["DECKY_USER"] = name
-    try:
-        with contextlib.ExitStack() as stack:
-            try:
-                stack.enter_context(env.patched("_DESKTOP_USER", name))  # the plugin keeps a copy from start-up
-            except AttributeError:
-                pass
-            yield
-    finally:
-        if saved is None:
-            os.environ.pop("DECKY_USER", None)
-        else:
-            os.environ["DECKY_USER"] = saved
 
 
 class ImportTest(unittest.TestCase):
@@ -198,37 +174,34 @@ class ReadPermission(ImportTest):
 
 
 class DesktopUserPermission(ImportTest):
-    """The permission check is made for DECKY_USER, not for the plugin's process (root in real life)."""
+    def test_backend_opens_with_the_desktop_credentials(self):
+        user = pwd.getpwuid(os.getuid())
+        if user.pw_uid == 0:
+            self.skipTest("requires an unprivileged test user")
+        profile = self.write("selected.conf", WG_CONF)
+        expected = Mock(returncode=0, stdout=WG_CONF.encode())
+        process = Mock(return_value=expected)
+        with patch.object(config_api.os, "geteuid", return_value=0), \
+                patch.object(config_api, "subprocess", wraps=config_api.subprocess) as sp:
+            sp.run = process
+            self.assertEqual(config_api._read_import_profile(profile), WG_CONF)
+        args, options = process.call_args
+        self.assertEqual(args[0][-2:], [profile_io.__file__, str(profile)])
+        self.assertEqual(options["user"], user.pw_uid)
+        self.assertEqual(options["group"], user.pw_gid)
+        self.assertEqual(options["extra_groups"], os.getgrouplist(user.pw_name, user.pw_gid))
 
-    def setUp(self):
-        super().setUp()
+    def test_directory_access_is_required_even_for_a_readable_file(self):
+        if os.geteuid() == 0:
+            self.skipTest("requires an unprivileged test user")
+        private = self.src / "private"
+        private.mkdir()
+        profile = self.write("private/hidden.conf", WG_CONF)
+        private.chmod(0o600)
         try:
-            other = pwd.getpwnam("nobody")
-        except KeyError:
-            self.skipTest("there is no user nobody")
-        if other.pw_uid == os.geteuid():
-            self.skipTest("the tests run as nobody")
-        if os.getegid() in os.getgrouplist("nobody", other.pw_gid):
-            self.skipTest("nobody is in the test user's group")
-
-    def test_file_only_its_owner_can_read_is_refused(self):
-        """SPEC-6.9: a file the desktop user cannot read by its bits (0600/0640/0400 of another owner) -> ok False, nothing saved."""
-        for mode in (0o600, 0o640, 0o400):
-            with self.subTest(mode=oct(mode)):
-                path = self.write(f"private-{mode:03o}.conf", WG_CONF, mode)
-                with desktop_user("nobody"):
-                    res = self.do_import(path)
-                self.assert_refused(res)
-
-    def test_file_readable_through_the_other_bits_is_imported(self):
-        """SPEC-6.9: the other bits give the desktop user read permission -> the file is imported."""
-        for mode in (0o604, 0o644):
-            with self.subTest(mode=oct(mode)):
-                path = self.write(f"shared-{mode:03o}.conf", WG_CONF, mode)
-                with desktop_user("nobody"):
-                    res = self.do_import(path)
-                self.assertIs(res.get("ok"), True, res)
-                self.assertEqual(res.get("name"), path.name)
+            self.assert_refused(self.do_import(profile))
+        finally:
+            private.chmod(0o700)
 
 
 class PathErrors(ImportTest):

@@ -166,7 +166,7 @@ class ProxyEngineMixin:
 
         # Refuse if an unrelated external VPN interface is up.
         active = _get_active_ifaces()
-        external = active - _plugin_iface_candidates()
+        external = _foreign_vpn_ifaces(active)
         if external:
             msg = "Another VPN interface is active: " + ", ".join(sorted(external))
             _debug("proxy.up.external_active", name=name, error=msg)

@@ -118,7 +118,7 @@ def config_keys(text):
     return [m.group(1) for line in text.splitlines() if (m := KEY_LINE.match(line))]
 
 
-def amnezia_link(ini_text):
+def amnezia_link(ini_text, mtu="1376"):
     """Build a native Amnezia share link exactly as SPEC-6.4 describes it.
 
     vpn:// + base64url without padding of Qt qCompress(JSON); qCompress is a
@@ -130,7 +130,7 @@ def amnezia_link(ini_text):
         "config": ini_text,
         "client_ip": "10.8.1.2",
         "hostName": "203.0.113.5",
-        "mtu": "1376",
+        "mtu": mtu,
         "port": 51820,
     })
     for pad in range(64):
@@ -212,6 +212,15 @@ class ConfigApiTest(unittest.TestCase):
 
 
 class AddConfigTests(ConfigApiTest):
+    def test_nul_and_oversized_link_are_refused(self):
+        body = b" " * (256 * 1024 + 1)
+        compressed = struct.pack(">I", len(body)) + zlib.compress(body)
+        link = "vpn://" + base64.urlsafe_b64encode(compressed).decode().rstrip("=")
+        for content in (WG_CONF.replace("[Interface]", "[Interface]\nPre\0Up = :"), link):
+            result = env.run(self.plugin.add_config("unsafe.conf", content))
+            self.assertFalse(result["ok"])
+        self.assertFalse((core.CONFIGS_DIR / "unsafe.conf").exists())
+
     def test_add_config_saves_0600_file_and_returns_saved_name(self):
         """SPEC-6.1: file lands in the configs dir with mode 0600; result is {"ok": True, "name": saved}."""
         for name, content in (("home.conf", WG_CONF), ("awg-home.conf", AWG_CONF)):
@@ -300,12 +309,21 @@ class AddConfigTests(ConfigApiTest):
         self.assertIn("[Peer]", text)
         self.assertNotIn("vpn://", text)
         self.assert_plain_ini(text)
-        # It is the config from the link, not some placeholder.
-        self.assertEqual(config_keys(text), config_keys(AWG_CONF))
+        self.assertEqual(config_keys(text), ["MTU", *config_keys(AWG_CONF)])
         self.assertRegex(text, r"(?m)^\s*Endpoint\s*=\s*203\.0\.113\.5:51820\s*$")
         # SPEC-6.1 / 6.3 apply to the converted file as well.
         self.assertTrue(saved.endswith(".conf"), saved)
         self.assertEqual(oct(file_mode(path)), oct(0o600))
+
+    def test_vpn_link_preserves_mtu_from_client_settings(self):
+        explicit = AWG_CONF.replace("[Interface]\n", "[Interface]\nMTU = 1420\n")
+        for profile, metadata, expected in ((AWG_CONF, "1280", ["MTU = 1280"]),
+                                             (explicit, "1280", ["MTU = 1420"]),
+                                             (AWG_CONF, "invalid", [])):
+            with self.subTest(metadata=metadata, expected=expected):
+                saved = self.add("friend.vpn", amnezia_link(profile, metadata))
+                text = (core.CONFIGS_DIR / saved).read_text()
+                self.assertEqual(re.findall(r"(?m)^MTU = .*", text), expected)
 
     def test_empty_awg_keys_are_stripped_on_save(self):
         """SPEC-6.5 (SPEC-3.1/3.2): empty AWG keys go, everything else stays in order."""
@@ -318,7 +336,7 @@ class AddConfigTests(ConfigApiTest):
         """SPEC-6.5 + SPEC-6.4: empty AWG keys inside a vpn:// link are stripped too."""
         saved = self.add("empty-keys.vpn", amnezia_link(EMPTY_AWG_KEYS_CONF))
         text = (core.CONFIGS_DIR / saved).read_text()
-        self.assertEqual(config_keys(text), EMPTY_AWG_KEYS_EXPECTED)
+        self.assertEqual(config_keys(text), ["MTU", *EMPTY_AWG_KEYS_EXPECTED])
         self.assertNotIn("vpn://", text)
 
 

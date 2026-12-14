@@ -10,6 +10,7 @@ from .lifecycle import LifecycleMixin
 from .status_api import StatusApiMixin
 from .tray_bridge import TrayBridgeMixin
 from .tunnel_api import TunnelApiMixin
+from .updates import UpdateMixin
 
 
 class Plugin(
@@ -20,6 +21,7 @@ class Plugin(
     TunnelApiMixin,
     ProxyEngineMixin,
     StatusApiMixin,
+    UpdateMixin,
 ):
     """Decky backend entry class composed from focused runtime mixins."""
 

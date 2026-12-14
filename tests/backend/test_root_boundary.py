@@ -41,7 +41,7 @@ import unittest
 from pathlib import Path
 
 from decky_vpn_core import core
-from tests.support.fake_host import WG_CONF, FakeHost, HostTestCase
+from tests.support.fake_host import AWG_CONF, WG_CONF, FakeHost, HostTestCase
 from tests.support.fs_probes import (
     SignalDummy, process_alive, process_state, start_exe_dummy, stop_process, tree, umask,
 )
@@ -271,6 +271,25 @@ class TraySocket(StateDirTest):
                             oct(stat.S_IMODE(os.lstat(STATE).st_mode)))
 
                 self.assertEqual(env.run(start_and_look()), (True, "0o666", "0o711"))
+
+
+class ProfileHooks(HostTestCase):
+    def test_quick_never_receives_shell_hooks_from_saved_profiles(self):
+        hooks = "\tPreUp = :\n pOsTuP = : # comment\nPreDown = :\nPOSTDOWN = :\n"
+        for tool, conf in (("wg-quick", WG_CONF), ("awg-quick", AWG_CONF)):
+            with self.subTest(tool=tool):
+                original = conf.replace("[Interface]\n", "[Interface]\n" + hooks)
+                saved = self.add(f"{tool}.conf", original)
+                self.host.quick_calls.clear()
+                self.assertTrue(env.run(self.plugin.vpn_up(saved))["ok"])
+                self.assertTrue(env.run(self.plugin.vpn_down(saved))["ok"])
+                self.assertEqual([call.action for call in self.host.quick_calls], ["up", "down"])
+                for call in self.host.quick_calls:
+                    hook_lines = [line for line in call.content.splitlines()
+                                  if line.partition("=")[0].strip().lower() in ("preup", "postup", "predown", "postdown")]
+                    self.assertEqual(hook_lines, [env.OWNERSHIP_HOOK] if call.action == "up" else [])
+                    self.assertIn("[Peer]", call.content)
+                self.assertEqual((core.CONFIGS_DIR / saved).read_text(), original)
 
 
 class SymlinkedStateDirThroughThePlugin(HostTestCase):

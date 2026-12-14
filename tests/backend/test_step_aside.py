@@ -192,6 +192,39 @@ class DownWithoutForeignVpn(DownConfigTest):
                 self.check(lambda name: core._teardown_plugin_tunnels("test.spec-8.6.plain", quick=quick))
 
 
+class InterfaceOwnership(HostTestCase):
+    def test_saved_name_and_settings_cannot_adopt_an_external_tunnel(self):
+        name = self.add("wg0.conf")
+        self.host.ifaces.add("wg0")
+        core._setting_set("active_config", name)
+        core._setting_set("active_iface", "wg0")
+
+        status = self.status()
+        self.assertEqual(status["external_ifaces"], ["wg0"])
+        self.assertFalse(status["connected"])
+        mark = self.host.mark()
+        self.assertFalse(env.run(self.plugin.vpn_on(name))["ok"])
+        self.assertTrue(env.run(self.plugin.vpn_off())["ok"])
+        self.assertTrue(env.run(self.plugin.vpn_down(name))["ok"])
+        env.run(self.plugin.set_plugin_enabled(False))
+        env.run(self.plugin._unload())
+        self.assertEqual(self.host.tunnel_commands(mark), [])
+        self.assertIn("wg0", self.host.ifaces)
+
+    def test_replacement_with_the_same_name_is_foreign(self):
+        name = self.add("wg0.conf")
+        self.connect(name)
+        self.assertTrue(self.status()["connected"])
+        self.host.drop("wg0")
+        self.host.ifaces.add("wg0")
+
+        mark = self.host.mark()
+        env.run(self.plugin._watchdog_tunnel_step())
+        self.assertEqual(self.host.tunnel_commands(mark), [])
+        self.assertEqual(self.status()["external_ifaces"], ["wg0"])
+        self.assertFalse(self.status()["vpn_on"])
+
+
 class StepAside(DownConfigTest):
     def setUp(self):
         super().setUp()
@@ -237,6 +270,7 @@ class StepAside(DownConfigTest):
         and no plugin tunnel -> no commands") does not apply to this pass.
         """
         self.host.ifaces = {"home"}  # the plugin's interface (SPEC-5.3), with the switch off
+        self.host.owned_ifaces = {"home"}
         st = self.status()
         self.assertIs(st["connected"], True, "precondition: get_status reports the plugin's tunnel")
         self.assertIs(st["vpn_on"], False, "precondition: the switch is off")

@@ -25,6 +25,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -118,10 +119,10 @@ def describe(state: dict | None, busy: str | None = None) -> dict:
             "toggle": TOGGLE_ON, "toggle_enabled": True, "turns_off": False}
 
 
-def menu_model(state: dict | None, busy: str | None = None) -> list[dict]:
+def menu_model(state: dict | None, busy: str | None = None, *, checking_updates: bool = False) -> list[dict]:
     """
     Tray menu as data, top to bottom. Kinds: "status" (the only non-action
-    line), "separator", "action" (with "action": "toggle" | "disable_plugin"),
+    line), "separator", "action" ("toggle", "check_updates", "install_update", "disable_plugin"),
     "profile" (radio item with "name" and "checked").
     """
     view = describe(state, busy)
@@ -152,6 +153,21 @@ def menu_model(state: dict | None, busy: str | None = None) -> list[dict]:
         "label": DISABLE_PLUGIN,
         "enabled": ok and not busy and bool((state or {}).get("plugin_enabled", True)),
     })
+    update = status.get("update") or {}
+    version = update.get("version")
+    waiting = checking_updates or bool(update.get("phase"))
+    action = {
+        "kind": "action",
+        "action": "install_update" if version else "check_updates",
+        "label": ("Обновление…" if waiting else f"Обновить до {version}") if version else
+                 ("Проверяем обновления…" if waiting else "Проверить обновления"),
+        "enabled": ok and not waiting,
+        "version": version,
+    }
+    if version:
+        items.insert(1, action)
+    else:
+        items.append(action)
     return items
 
 
@@ -503,6 +519,7 @@ class VpnTray:
         self.state: dict | None = None
         self.busy: str | None = None
         self.refreshing = False
+        self.checking_updates = False
         self.backend_down_streak = 0
         self.sni = StatusNotifier(TrayIcons(), self.on_menu_click, self.refresh_async)
         self.show()
@@ -526,7 +543,8 @@ class VpnTray:
 
     def show(self):
         view = describe(self.state, self.busy)
-        self.sni.update(view["icon"], view["status"], menu_model(self.state, self.busy))
+        self.sni.update(view["icon"], view["status"],
+                        menu_model(self.state, self.busy, checking_updates=self.checking_updates))
 
     def quit(self):
         self.loop.quit()
@@ -558,6 +576,10 @@ class VpnTray:
                 self.quit()
                 return False
         self.announce_changes(self.state, response)
+        previous = _vpn_status(self.state).get("update") or {}
+        update = _vpn_status(response).get("update") or {}
+        if update.get("failed") and not previous.get("failed"):
+            self.notify("Не удалось установить обновление Decky VPN", "Попробуйте обновить ещё раз.")
         self.state = response
         self.show()
         return False
@@ -587,8 +609,51 @@ class VpnTray:
         elif item["kind"] == "action" and item["enabled"]:
             if item["action"] == "toggle":
                 self.toggle()
+            elif item["action"] in ("check_updates", "install_update"):
+                self.update(item.get("version"))
             elif item["action"] == "disable_plugin":
                 self.disable_plugin()
+
+    def update(self, version: str | None):
+        if self.checking_updates:
+            return
+        self.checking_updates = True
+        self.show()
+        threading.Thread(target=self._update_worker, args=(version,), daemon=True).start()
+
+    def _update_worker(self, version: str | None):
+        response = None
+        try:
+            if version:
+                confirmed = subprocess.run(
+                    ["zenity", "--question", "--title=Обновление Decky VPN", "--no-markup", "--timeout=60",
+                     "--ok-label=Обновить", "--cancel-label=Отмена",
+                     f"--text=Установить Decky VPN {version}? Decky Loader перезапустится."],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=65,
+                ).returncode == 0
+                if confirmed:
+                    response = self.backend.request("install_update", version=version)
+            else:
+                response = self.backend.request("check_updates")
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            response = {"ok": False, "error": "Не удалось выполнить обновление."}
+        GLib.idle_add(self._finish_update, version, response)
+
+    def _finish_update(self, version: str | None, response: dict | None):
+        self.checking_updates = False
+        if response:
+            if not response.get("ok"):
+                self.notify("Обновление Decky VPN", response.get("error") or "Не удалось выполнить обновление.")
+            else:
+                update = response["update"]
+                if self.state and self.state.get("status"):
+                    self.state["status"]["update"] = update
+                if version:
+                    self.notify("Обновление Decky VPN запущено", "Decky Loader перезапустится.")
+                elif not update.get("version"):
+                    self.notify("Обновление Decky VPN", "Новый выпуск не найден.")
+        self.show()
+        return False
 
     def run_action(self, busy: str, action: str, on_done, **payload):
         if self.busy:
@@ -654,7 +719,7 @@ class VpnTray:
         def done(response: dict):
             if response.get("ok"):
                 self.notify("Decky VPN выключен",
-                            "VPN отключён. Включить снова: Gaming Mode → меню Decky → Decky VPN")
+                            "Чтобы вернуть значок, откройте Decky VPN из меню приложений KDE.")
                 self.quit()
             else:
                 self.notify("Не удалось выключить плагин", response.get("error") or "Decky VPN не отвечает")
@@ -678,16 +743,39 @@ def _load_gi():
         GdkPixbuf = None
 
 
+def enable_from_launcher(backend: TrayBackend) -> int:
+    """Ask the running Decky backend to restore the tray icon."""
+    try:
+        response = backend.request("enable_plugin")
+        if response.get("ok") and response.get("enabled"):
+            return 0
+    except (OSError, ValueError):
+        pass
+
+    error = "Проверьте, что Decky Loader запущен и плагин Decky VPN установлен."
+    print(f"Decky VPN. {error}", file=sys.stderr)
+    try:
+        subprocess.run(["notify-send", "--app-name=Decky VPN", "--icon=network-vpn",
+                        "Не удалось открыть Decky VPN", error], timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return 1
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--socket", required=True)
+    parser.add_argument("--enable-plugin", action="store_true", help="restore the tray icon through Decky")
     args = parser.parse_args()
+    backend = TrayBackend(args.socket)
+    if args.enable_plugin:
+        return enable_from_launcher(backend)
 
     _load_gi()
     loop = GLib.MainLoop()
-    VpnTray(TrayBackend(args.socket), loop)
+    VpnTray(backend, loop)
     loop.run()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

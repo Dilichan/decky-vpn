@@ -43,12 +43,14 @@ import {
   profileHint,
   profileLabel,
   type Busy,
+  type UpdateStatus,
   type VpnStatus,
 } from "./ui/view";
 
 // ── Backend callables ─────────────────────────────────────────────────────────
 
 type Result = { ok: boolean; error?: string; name?: string; replaced?: boolean };
+type UpdateResult = { ok: true; update: UpdateStatus } | { ok: false; error?: string };
 
 const listConfigsTyped  = callable<[], { name: string; is_awg: boolean; protocol: string }[]>("list_configs_typed");
 const deleteConfig      = callable<[string], Result>("delete_config");
@@ -61,6 +63,8 @@ const getImportDir      = callable<[], { ok: boolean; path: string }>("get_impor
 const getStatus         = callable<[], VpnStatus>("get_status");
 const setPluginEnabled  = callable<[boolean], { ok: boolean; enabled: boolean }>("set_plugin_enabled");
 const debugLog          = callable<[string, Record<string, any>?], { ok: boolean }>("debug_log");
+const checkUpdates      = callable<[], UpdateResult>("check_updates");
+const installUpdate     = callable<[string], UpdateResult>("install_update");
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -166,9 +170,10 @@ const VpnPanel: FC = () => {
   const [status, setStatus]           = useState<VpnStatus | null>(_lastStatus);
   const [busy, setBusy]               = useState<Busy>(null);
   const [themeVariant, setThemeVariantState] = useState<ThemeVariant>(getThemeVariant());
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const updateInFlight = useRef(false);
   const refreshInFlightRef = useRef(false);
   const actionInFlightRef = useRef(false);   // state `busy` lags a render behind a double press
-  const lastStatusLogRef = useRef("");
 
   // ── Загрузка ─────────────────────────────────────────────────────────────────
 
@@ -191,11 +196,6 @@ const VpnPanel: FC = () => {
       const s = await getStatus();
       setStatus(s);
       publishStatus(s);
-      const key = JSON.stringify(s);
-      if (key !== lastStatusLogRef.current) {
-        lastStatusLogRef.current = key;
-        uiLog("status.changed", s);
-      }
     } catch (e) {
       uiLog("refresh_status.error", { error: errorText(e) });
     } finally {
@@ -233,6 +233,42 @@ const VpnPanel: FC = () => {
   }, [refreshStatus]);
 
   // ── Обработчики ───────────────────────────────────────────────────────────────
+
+  const runUpdate = async (version: string | null) => {
+    if (updateInFlight.current) return;
+    updateInFlight.current = true;
+    setUpdateBusy(true);
+    try {
+      const response = version ? await installUpdate(version) : await checkUpdates();
+      if (!response.ok) {
+        toastError(COPY.update.title, response.error ?? COPY.update.error);
+        return;
+      }
+      setStatus(current => current && { ...current, update: response.update });
+      if (version || !response.update.version) {
+        toaster.toast({ title: COPY.update.title, body: version ? COPY.update.started : COPY.update.current });
+      }
+    } catch {
+      toastError(COPY.update.title, COPY.update.error);
+    } finally {
+      updateInFlight.current = false;
+      setUpdateBusy(false);
+    }
+  };
+
+  const updateVersion = status?.update?.version ?? null;
+  const handleUpdate = () => {
+    if (!updateVersion) return void runUpdate(null);
+    showModal(
+      <ConfirmModal
+        strTitle={COPY.update.title}
+        strDescription={COPY.update.confirmMessage(updateVersion)}
+        strOKButtonText={COPY.update.confirm}
+        strCancelButtonText={COPY.update.cancel}
+        onOK={() => runUpdate(updateVersion)}
+      />
+    );
+  };
 
   const handleToggle = useCallback((checked: boolean) => {
     uiLog("toggle.click", { checked, state: status?.state, profile: status?.profile });
@@ -388,6 +424,21 @@ const VpnPanel: FC = () => {
   const tunnelName    = status?.connected ? status.active_config : null;
   const hasTools      = status ? (status.has_wg || status.has_awg) : true;
   const detailAccent  = state === "connected" || busy !== null || state === "connecting";
+  const updateWaiting = updateBusy || !!status?.update?.phase;
+  const updateRow = (
+    <PanelSectionRow>
+      <ButtonItem
+        disabled={!status || updateWaiting}
+        description={status?.update?.failed ? COPY.update.retry : undefined}
+        onClick={handleUpdate}
+        layout="below"
+      >
+        {updateVersion
+          ? (updateWaiting ? COPY.update.installing : COPY.update.install(updateVersion))
+          : (updateWaiting ? COPY.update.checking : COPY.update.check)}
+      </ButtonItem>
+    </PanelSectionRow>
+  );
 
   const themeOptions = [
     { data: "eva02" as ThemeVariant, label: COPY.plugin.themes.eva02 },
@@ -405,6 +456,7 @@ const VpnPanel: FC = () => {
 
       {/* ── VPN: переключатель и статус ── */}
       <PanelSection>
+        {updateVersion && updateRow}
         <PanelSectionRow>
           <ToggleRow
             label={<span style={{ fontSize: t.fontSizeLg, fontWeight: 700 }}>{COPY.vpn.label}</span>}
@@ -543,6 +595,7 @@ const VpnPanel: FC = () => {
             bottomSeparator="none"
           />
         </PanelSectionRow>
+        {!updateVersion && updateRow}
       </PanelSection>
     </div>
   );

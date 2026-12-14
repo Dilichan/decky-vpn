@@ -4,9 +4,10 @@ Manages WireGuard and AmneziaWG tunnels via wg-quick / awg-quick.
 """
 
 import decky
+
+from .profile_io import ConfigFileError, MAX_PROFILE_BYTES as _MAX_CONFIG_BYTES, read_text_at as _read_text_at
 import asyncio
 import contextlib
-import errno
 import fnmatch
 import os
 import pwd
@@ -113,13 +114,6 @@ _STALL_RESTART_MAX_SEC = 1800
 # The plugin runs as root but its data and settings dirs belong to the desktop
 # user. Root never writes through, chmods or reads configs via a symlink there.
 
-_MAX_CONFIG_BYTES = 256 * 1024
-
-
-class ConfigFileError(ValueError):
-    """A file that cannot be a VPN profile (not a regular file, too big, not text)."""
-
-
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _O_CLOEXEC
 
@@ -185,42 +179,6 @@ def _write_file_atomic(path: Path, data: str, mode: int = 0o600, durable: bool =
         _write_file_at(parent, path.name, data, mode, durable)
     finally:
         os.close(parent)
-
-
-def _read_text_at(dir_fd: int | None, name, limit: int = _MAX_CONFIG_BYTES, follow_symlinks: bool = False) -> str:
-    """Read a small text file without blocking (FIFOs) and, by default, without
-    following a symlink. Raises ConfigFileError for anything that is not one."""
-    flags = os.O_RDONLY | os.O_NONBLOCK | _O_CLOEXEC
-    if not follow_symlinks:
-        flags |= os.O_NOFOLLOW
-    try:
-        fd = os.open(name, flags, dir_fd=dir_fd)
-    except OSError as e:
-        if e.errno == errno.ELOOP:
-            raise ConfigFileError("symlink") from e
-        raise
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ConfigFileError("not a regular file")
-        if info.st_size > limit:
-            raise ConfigFileError("file too large")
-        chunks, total = [], 0
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > limit:
-                raise ConfigFileError("file too large")
-            chunks.append(chunk)
-    finally:
-        os.close(fd)
-    try:
-        # Plain utf-8: a BOM stays in the text, so normalization can see and drop it.
-        return b"".join(chunks).decode("utf-8")
-    except UnicodeDecodeError as e:
-        raise ConfigFileError("not a text file") from e
 
 
 def _read_text_file(path: Path, limit: int = _MAX_CONFIG_BYTES, follow_symlinks: bool = False) -> str:
@@ -347,21 +305,6 @@ def _desktop_uid() -> int:
         return pwd.getpwnam(_DESKTOP_USER).pw_uid
     except KeyError:
         return 1000
-
-
-def _readable_by_desktop_user(info: os.stat_result) -> bool:
-    """Whether the desktop user could read a file with this stat (owner, group or other bits)."""
-    try:
-        entry = pwd.getpwnam(_DESKTOP_USER)
-        uid, groups = entry.pw_uid, set(os.getgrouplist(_DESKTOP_USER, entry.pw_gid))
-    except KeyError:
-        uid, groups = 1000, {1000}
-    mode = info.st_mode
-    if info.st_uid == uid:
-        return bool(mode & stat.S_IRUSR)
-    if info.st_gid in groups:
-        return bool(mode & stat.S_IRGRP)
-    return bool(mode & stat.S_IROTH)
 
 
 # ── Settings ──────────────────────────────────────────────────────────────────
@@ -595,11 +538,16 @@ def _decode_amnezia_vpn_payload(content: str) -> dict:
     payload = text[len("vpn://"):].strip()
     compressed = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
 
-    # Amnezia uses Qt qCompress: 4-byte uncompressed size + zlib stream.
+    # Qt qCompress prepends a four-byte uncompressed length. Also accept
+    # older exports that start directly with a zlib stream.
     try:
-        decoded = zlib.decompress(compressed[4:])
-    except Exception:
-        decoded = zlib.decompress(compressed)
+        stream = zlib.decompressobj()
+        decoded = stream.decompress(compressed[4:], _MAX_CONFIG_BYTES + 1)
+    except zlib.error:
+        stream = zlib.decompressobj()
+        decoded = stream.decompress(compressed, _MAX_CONFIG_BYTES + 1)
+    if len(decoded) > _MAX_CONFIG_BYTES or not stream.eof:
+        raise ConfigFileError("invalid or oversized Amnezia payload")
     return json.loads(decoded.decode("utf-8"))
 
 
@@ -619,6 +567,9 @@ def _amnezia_vpn_to_conf(content: str) -> str:
             if isinstance(last_config, dict) and isinstance(last_config.get("config"), str):
                 config = last_config["config"].strip()
                 if "[Interface]" in config and "[Peer]" in config:
+                    mtu = str(last_config.get("mtu", "")).strip()
+                    if re.fullmatch(r"[0-9]{1,5}", mtu) and 68 <= int(mtu) <= 65535:
+                        config = _with_interface_mtu(config, int(mtu))
                     return config + "\n"
 
             config = proto_data.get("config")
@@ -635,11 +586,15 @@ def _normalize_config_content(content: str) -> tuple[str, str, list]:
     with bash `read`, so a trailing CR ends up inside every value.
     """
     content = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    source = "plain"
     if content.lstrip().startswith("vpn://"):
-        normalized, removed = _strip_empty_awg_keys(_amnezia_vpn_to_conf(content))
-        return normalized, "amnezia_vpn", removed
+        content, source = _amnezia_vpn_to_conf(content), "amnezia_vpn"
+    # Bash read skips NUL bytes. Refuse them before validating or stripping
+    # directives so quick sees the same keys the backend checked.
+    if "\0" in content:
+        raise ConfigFileError("NUL in profile")
     normalized, removed = _strip_empty_awg_keys(content.strip() + "\n")
-    return normalized, "plain", removed
+    return normalized, source, removed
 
 
 def _command_env() -> dict:
@@ -806,29 +761,38 @@ def _awg_runtime_config(content: str) -> str:
     """
     if not _is_awg_config(content):
         return content
-    header = re.search(r"(?im)^[ \t]*\[Interface\][ \t]*(?:\r?\n|$)", content)
+    return _with_interface_mtu(content, _AWG_DESKTOP_DEFAULT_MTU)
+
+
+def _with_interface_mtu(content: str, mtu: int) -> str:
+    """Supply MTU in [Interface] if the profile omits it."""
+    header = re.search(r"(?im)^[ \t]*\[Interface\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", content)
     if header is None:
         return content
     start = header.end()
     remaining = content[start:]
-    next_section = re.search(r"(?m)^[ \t]*\[[^]\r\n]+\][ \t]*(?:\r?\n|$)", remaining)
+    next_section = re.search(r"(?m)^[ \t]*\[[^]\r\n]+\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", remaining)
     interface_body = remaining[:next_section.start()] if next_section else remaining
     if re.search(r"(?im)^[ \t]*MTU[ \t]*=", interface_body):
         return content
     newline = "\r\n" if "\r\n" in content else "\n"
     separator = "" if header.group().endswith("\n") else newline
-    return content[:start] + separator + f"MTU = {_AWG_DESKTOP_DEFAULT_MTU}{newline}" + remaining
+    return content[:start] + separator + f"MTU = {mtu}{newline}" + remaining
+
+
+_OWNED_IFACE_ALIAS = "io.github.Dilichan.DeckyVPN"
+_QUICK_HOOK_KEYS = {"preup", "postup", "predown", "postdown"}
 
 
 @contextlib.contextmanager
-def _quick_config(name: str, content: str, keep_shared_rules: bool = False):
+def _quick_config(name: str, content: str, keep_shared_rules: bool = False, *, mark_owned: bool = False):
     """
     A private config file for one wg-quick/awg-quick command, removed afterwards.
 
     The tools name the interface after the file (basename without .conf, at
     most 15 characters), while profiles have friendly names, so the file is
-    RUN_CONFIGS_DIR/<iface>.conf. It holds exactly the text the plugin read and
-    checked, in a root-only dir, so nothing can be swapped in between.
+    RUN_CONFIGS_DIR/<iface>.conf, in a root-only directory. Imported profiles
+    can contain shell hooks, which quick would run with the backend's privileges.
 
     keep_shared_rules: another VPN is up. With a default route and
     `Table = auto`, `wg-quick down` deletes every `lookup <its table>` rule and
@@ -839,6 +803,15 @@ def _quick_config(name: str, content: str, keep_shared_rules: bool = False):
     _ensure_state_dirs()
     path = RUN_CONFIGS_DIR / f"{_iface_from_name(name)}.conf"
     text = (_table_off(content) if keep_shared_rules else None) or content
+    text = "\n".join(
+        line for line in text.split("\n")
+        if line.partition("#")[0].partition("=")[0].strip().lower() not in _QUICK_HOOK_KEYS
+    )
+    if mark_owned:
+        # quick runs PreUp after creating the link, with its rollback trap set.
+        # Imported hooks are already gone. Only mark links quick created itself.
+        text = re.sub(r"(?im)^([ \t]*\[Interface\][ \t]*(?:#[^\r\n]*)?)$",
+                      rf"\1\nPreUp = ip link set dev %i alias {_OWNED_IFACE_ALIAS}", text, count=1)
     _write_file_atomic(path, text, 0o600, durable=False)
     try:
         yield path
@@ -1196,6 +1169,7 @@ def _get_active_ifaces(timeout: int | float = 2, include_tool_show: bool = True)
         (where `wg/awg show` find userspace interfaces), or
       * it is a kernel WireGuard/AmneziaWG device: DEVTYPE=wireguard|amneziawg
         in /sys/class/net/<if>/uevent (the module's device_type), or
+      * the running link has the plugin's ownership alias, or
       * its name looks like a VPN: wg*, awg*, amn*, amnezia*, vpn*.
     The arguments are kept for callers; detection is the same everywhere.
     """
@@ -1216,7 +1190,7 @@ def _get_active_ifaces(timeout: int | float = 2, include_tool_show: bool = True)
             uevent = (_SYS_NET_DIR / name / "uevent").read_text(errors="replace")
         except OSError:
             continue
-        if _WG_DEVTYPE_RE.search(uevent):
+        if _WG_DEVTYPE_RE.search(uevent) or _is_owned_vpn_iface(name):
             active.add(name)
     return active
 
@@ -1227,6 +1201,20 @@ def _iface_index(iface: str) -> int | None:
         return int((_SYS_NET_DIR / iface / "ifindex").read_text().strip())
     except (OSError, ValueError):
         return None
+
+
+def _is_owned_vpn_iface(iface: str) -> bool:
+    """The alias belongs to the current link and disappears when it is deleted."""
+    try:
+        return (_SYS_NET_DIR / iface / "ifalias").read_bytes().strip() == _OWNED_IFACE_ALIAS.encode()
+    except OSError:
+        return False
+
+
+def _owned_vpn_ifaces(active: set | None = None) -> set:
+    if active is None:
+        active = _get_active_ifaces()
+    return {iface for iface in active if _is_owned_vpn_iface(iface)}
 
 
 # route(7) / ipv6_route flags: RTF_UP, RTF_REJECT (the kernel's "unreachable" default via lo).
@@ -1426,7 +1414,7 @@ def _config_active(name: str) -> bool:
         return False
     if _iface_from_name(name) in _proxy_running_names():
         return True
-    return bool(_config_iface_candidates(name) & _get_active_ifaces())
+    return bool(_config_iface_candidates(name) & _owned_vpn_ifaces())
 
 
 def _saved_config_names() -> list:
@@ -1471,34 +1459,10 @@ def _config_iface_candidates(name: str) -> set:
     return _iface_candidates_for_config(name, content)
 
 
-def _plugin_iface_candidates(configs: list | None = None) -> set:
-    """Return interface names that this plugin may own."""
-    candidates = set()
-    active_iface = _setting_get("active_iface")
-    active_config = _setting_get("active_config")
-
-    if isinstance(active_iface, str) and active_iface:
-        candidates.add(active_iface)
-
-    try:
-        for quick_path in RUN_CONFIGS_DIR.glob("*.conf"):
-            candidates.add(quick_path.stem)
-    except Exception:
-        pass
-
-    names = list(configs if configs is not None else _saved_config_names())
-    if active_config and active_config not in names:
-        names.append(active_config)
-    for name in names:
-        candidates.update(_config_iface_candidates(name))
-
-    return {iface for iface in candidates if re.match(r"^[A-Za-z0-9_=+.-]{1,15}$", iface)}
-
-
-def _foreign_vpn_ifaces(active: set | None = None, configs: list | None = None) -> set:
+def _foreign_vpn_ifaces(active: set | None = None) -> set:
     """VPN interfaces that are up but not the plugin's (e.g. AmneziaVPN's amn0)."""
     current = active if active is not None else _get_active_ifaces()
-    return current - _plugin_iface_candidates(configs)
+    return current - _owned_vpn_ifaces(current)
 
 
 def _release_dns_for_iface(iface: str, timeout: int | float = 2):
@@ -1510,10 +1474,13 @@ def _release_dns_for_iface(iface: str, timeout: int | float = 2):
 
 def _delete_ifaces(ifaces, reason: str, timeout: int | float = 3):
     for iface in sorted(set(ifaces)):
+        if not _is_owned_vpn_iface(iface):
+            continue
         _debug("teardown.force_del.start", iface=iface, reason=reason)
         _release_dns_for_iface(iface, timeout=timeout)
+        if not _is_owned_vpn_iface(iface):
+            continue
         rc, out, err = _run(["ip", "link", "delete", "dev", iface], timeout=timeout)
-        _release_dns_for_iface(iface, timeout=timeout)
         _debug("teardown.force_del.finish", iface=iface, reason=reason, rc=rc, stdout=out, stderr=err)
 
 
@@ -1533,6 +1500,8 @@ def _teardown_config_quick(name: str, reason: str, timeout: int = 4, keep_shared
             _debug("teardown.quick.tool_missing", name=name, reason=reason, tool=tool)
             return
         with _quick_config(name, content, keep_shared_rules) as quick_path:
+            if not _is_owned_vpn_iface(quick_path.stem):
+                return
             _debug("teardown.quick.start", name=name, reason=reason, tool=tool, quick_path=quick_path,
                    keep_shared_rules=keep_shared_rules)
             rc, out, err = _run([tool, "down", str(quick_path)], timeout=timeout)
@@ -1557,33 +1526,34 @@ def _teardown_plugin_tunnels(reason: str, quick: bool = False, keep_vpn_wanted: 
     include_tool_show = not quick
 
     active_before = _get_active_ifaces(timeout=scan_timeout, include_tool_show=include_tool_show)
-    configs = _saved_config_names()
-    candidates = _plugin_iface_candidates(configs)
-    owned_before = active_before & candidates
-    foreign = active_before - candidates
+    owned_before = _owned_vpn_ifaces(active_before)
+    foreign = active_before - owned_before
     active_config = _setting_get("active_config")
 
     _debug(
         "teardown.start",
         reason=reason,
         active_before=sorted(active_before),
-        candidates=sorted(candidates),
         owned_before=sorted(owned_before),
         active_config=active_config,
         foreign=sorted(foreign),
         quick=quick,
     )
 
-    if active_config:
-        _teardown_config_quick(active_config, reason, timeout=command_timeout, keep_shared_rules=bool(foreign))
+    names = _saved_config_names()
+    if active_config and active_config not in names:
+        names.append(active_config)
+    for name in names:
+        if _iface_from_name(name) in owned_before:
+            _teardown_config_quick(name, reason, timeout=command_timeout, keep_shared_rules=bool(foreign))
 
     active_after_quick = _get_active_ifaces(timeout=scan_timeout, include_tool_show=include_tool_show)
-    remaining_owned = active_after_quick & candidates
+    remaining_owned = _owned_vpn_ifaces(active_after_quick)
     if remaining_owned:
         _delete_ifaces(remaining_owned, reason, timeout=scan_timeout)
 
     active_after = _get_active_ifaces(timeout=scan_timeout, include_tool_show=include_tool_show)
-    owned_after = active_after & candidates
+    owned_after = _owned_vpn_ifaces(active_after)
     if not keep_vpn_wanted:
         _set_vpn_wanted(False)
     # A plugin interface that survived stays recorded, so the watchdog keeps

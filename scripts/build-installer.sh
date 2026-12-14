@@ -22,15 +22,24 @@
 # Development only: builds the .desktop into DIR without running tests,
 # verifying or publishing — used while writing tests/installer. A candidate
 # is never published.
+#
+#   scripts/build-installer.sh --output-dir DIR
+#
+# Runs all release checks and writes the installer to DIR without pruning
+# older installers. Used by GitHub Actions.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 CANDIDATE_DIR=""
-if [[ "${1:-}" == "--candidate" ]]; then
-  CANDIDATE_DIR="$(mkdir -p "${2:?--candidate needs a directory}" && cd "$2" && pwd)"
-fi
+OUTPUT_DIR=""
+case "$#:${1:-}" in
+  0:) ;;
+  2:--candidate) CANDIDATE_DIR="${2:?--candidate needs a directory}" ;;
+  2:--output-dir) OUTPUT_DIR="${2:?--output-dir needs a directory}" ;;
+  *) echo "Usage: $0 [--candidate DIR | --output-dir DIR]" >&2; exit 2 ;;
+esac
 
 for dir in "$HOME/.local/nodejs/bin" "$HOME/.var/app/com.visualstudio.code/data/node_modules/bin"; do
   [[ -d "$dir" && ":$PATH:" != *":$dir:"* ]] && PATH="$dir:$PATH"
@@ -46,7 +55,8 @@ NAME="DeckyVPN-$VERSION.desktop"
 
 # Runtime files that make up the plugin. Everything else (node_modules, src,
 # tests, docs, bin-paused, source maps) stays out of the package.
-PLUGIN_FILES=(plugin.json package.json main.py tray_agent.py LICENSE README.md dist/index.js)
+PLUGIN_FILES=(plugin.json package.json main.py tray_agent.py LICENSE README.md dist/index.js
+              assets/io.github.Dilichan.DeckyVPN.desktop THIRD_PARTY.md licenses/amneziawg-go.txt licenses/GPL-2.0.txt)
 PLUGIN_BINS=(awg awg-quick amneziawg-go wg wg-quick resolvconf)
 
 WORK="$(mktemp -d /tmp/deckyvpn-build.XXXXXX)"
@@ -65,7 +75,7 @@ pnpm build >/dev/null || die "pnpm build failed"
 
 step "3/6  Состав плагина"
 PKG="$WORK/decky-vpn"
-mkdir -p "$PKG/bin" "$PKG/decky_vpn_core" "$PKG/assets/tray" "$PKG/dist"
+mkdir -p "$PKG/bin" "$PKG/decky_vpn_core" "$PKG/assets/tray" "$PKG/dist" "$PKG/licenses"
 for f in "${PLUGIN_FILES[@]}"; do
   [[ -f "$f" ]] || die "missing $f"
   cp "$f" "$PKG/$f"
@@ -108,6 +118,7 @@ chmod 755 "$OUT"
 echo "$NAME: $(du -h "$OUT" | cut -f1)"
 
 if [[ -n "$CANDIDATE_DIR" ]]; then
+  mkdir -p "$CANDIDATE_DIR"
   cp "$OUT" "$CANDIDATE_DIR/$NAME"
   printf '\n\033[33m● кандидат (не проверен, не опубликован): %s\033[0m\n' "$CANDIDATE_DIR/$NAME"
   exit 0
@@ -115,14 +126,18 @@ fi
 
 step "5/6  Проверка установщика"
 desktop-file-validate "$OUT" || die "desktop-file-validate rejected the installer"
+desktop-file-validate "$PKG/assets/io.github.Dilichan.DeckyVPN.desktop" || die "invalid KDE launcher"
 DECKYVPN_INSTALLER="$OUT" DECKYVPN_INSTALLER_VERSION="$VERSION" \
   python3 -m unittest discover -s tests/installer -t . -p 'test_*.py' \
   || die "проверка установщика не прошла — установщик не опубликован"
 
 step "6/6  Публикация"
-PUBLISH_DIR="$(dirname "$ROOT")"
+PUBLISH_DIR="${OUTPUT_DIR:-$(dirname "$ROOT")}"
+mkdir -p "$PUBLISH_DIR"
 cp "$OUT" "$PUBLISH_DIR/$NAME"
 chmod 755 "$PUBLISH_DIR/$NAME"
 # Only the latest version stays, so there is exactly one installer to click.
-find "$PUBLISH_DIR" -maxdepth 1 -name 'DeckyVPN-*.desktop' ! -name "$NAME" -delete
+if [[ -z "$OUTPUT_DIR" ]]; then
+  find "$PUBLISH_DIR" -maxdepth 1 -name 'DeckyVPN-*.desktop' ! -name "$NAME" -delete
+fi
 printf '\n\033[32m✓ %s\033[0m\n' "$PUBLISH_DIR/$NAME"

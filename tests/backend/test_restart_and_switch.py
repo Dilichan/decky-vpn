@@ -107,6 +107,8 @@ class RunConfigTest(HostTestCase):
         if rec.tool == "awg-quick" and rec.action == "up" and not any(
                 section == "[interface]" and key == "mtu" for section, key, _ in expected):
             expected = [("[interface]", "mtu", "1376"), *expected]
+        if rec.action == "up":
+            expected = [("[interface]", "preup", env.OWNERSHIP_HOOK.split(" = ", 1)[1]), *expected]
         self.assertEqual(wg_quick_entries(text), expected, f"{what}: unexpected runtime config")
 
     def assert_run_dir_empty(self, after):
@@ -323,7 +325,11 @@ class UpAgainRunsDownFirst(RunConfigTest):
 
     def test_up_of_a_tunnel_found_up(self):
         """SPEC-8.10: the same for the profile's tunnel found up with the switch off (e.g. left from before a restart)."""
-        self.check(lambda saved, iface: self.host.ifaces.add(iface))
+        def marked_tunnel(saved, iface):
+            self.host.ifaces.add(iface)
+            self.host.owned_ifaces.add(iface)
+
+        self.check(marked_tunnel)
 
 
 # ── SPEC-15.1 ─────────────────────────────────────────────────────────────────
@@ -354,6 +360,7 @@ class VpnOnForAProfileThatIsUp(HostTestCase):
         """SPEC-15.1: the tunnel is up but the switch is off (found after a restart) -> success without tunnel commands; the switch is on."""
         saved = self.add("home.conf")
         self.host.ifaces = {"home"}
+        self.host.owned_ifaces = {"home"}
         st = self.status()
         self.assertIs(st["connected"], True, "precondition: the plugin sees its tunnel")
         self.assertIs(st["vpn_on"], False, "precondition: the switch is off")

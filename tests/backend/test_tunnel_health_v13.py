@@ -132,10 +132,14 @@ class Tunnels:
         self.flavours.pop(iface, None)
 
     def recreate(self, iface, ifindex=None):
-        """The interface is deleted and made again without the plugin."""
+        """Replace the link with another link created and marked by the plugin."""
         flavour = self.flavours[iface]
+        alias = env.SYS_NET_DIR / iface / "ifalias"
+        marker = alias.read_text()
         self.remove(iface)
-        return self.create(iface, flavour, ifindex)
+        index = self.create(iface, flavour, ifindex)
+        alias.write_text(marker)
+        return index
 
     def break_socket(self, iface, stale=False, **daemon_kwargs):
         """The daemon of `iface` no longer answers properly: a dead socket (stale) or a FakeUapiDaemon mode/errno."""
@@ -169,6 +173,7 @@ class Tunnels:
                 if iface in self.flavours:
                     return 1, "", f"{tool}: `{iface}' already exists"
                 self.create(iface, "awg" if tool == "awg-quick" else "wg", self.up_ifindex)
+                env.simulate_quick_ownership(path, iface)
                 return 0, "", ""
             if iface not in self.flavours:
                 return 1, "", f"{tool}: `{iface}' is not a WireGuard interface"
@@ -328,6 +333,7 @@ class UserspaceDaemonHealth(HealthTest):
         handshake: the 15 s count from the first status that sees it."""
         self.add()
         self.tunnels.create("home", "awg")
+        (env.SYS_NET_DIR / "home" / "ifalias").write_text(core._OWNED_IFACE_ALIAS)
         self.clock.advance(300)  # up for a while, nobody asked
         seen = self.clock.now
         self.assertEqual(self.state(), "connecting")
@@ -435,10 +441,10 @@ class KernelInterfaceHealth(HealthTest):
 
     def test_new_ifindex_is_asked_again(self):
         """SPEC-9.6: a new ifindex in _SYS_NET_DIR/home/ifindex is another interface (here the profile's
-        interface was deleted and made again without the plugin): `wg show` is asked again and its answer
+        interface was replaced by a fresh marked link): `wg show` is asked again and its answer
         counts; after the new interface's first handshake the asking stops again."""
         self.add("home.conf", WG_CONF)
-        self.tunnels.create("home", "wg", ifindex=7)  # up without the plugin (e.g. from before a plugin restart)
+        self.connect("home.conf")  # a link already marked by the plugin
         self.show(self.stamp(3))
         self.assertEqual(self.state(), "connected")
         self.assertTrue(self.shown("wg"), "precondition: the first handshake comes from `wg show`")
@@ -602,7 +608,7 @@ class StalledTunnel(HealthTest):
 
     def test_new_interface_starts_the_count_again(self):
         """SPEC-9.7: a new ifindex is a new interface and starts the count again. Here the interface is made
-        again without the plugin and its counters happen to look like a continuation (the same handshake and
+        again with the ownership marker and its counters happen to look like a continuation (the same handshake and
         rx_bytes, more tx_bytes), so only the ifindex tells."""
         start = self.first_reading()
         old = self.tunnels.ifindex("home")

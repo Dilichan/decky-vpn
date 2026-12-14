@@ -18,7 +18,10 @@ from tests.support import env  # noqa: F401  (must stay the first import)
 
 import asyncio
 import json
+import os
+import struct
 import unittest
+from unittest.mock import AsyncMock, Mock, patch
 
 from decky_vpn_core import core
 from tests.support.fake_host import GAMING_MODE, WG_CONF, HostTestCase
@@ -67,7 +70,10 @@ class FakeWriter:
         return False
 
     def get_extra_info(self, name, default=None):
-        return default
+        return self if name == "socket" else default
+
+    def getsockopt(self, *_):
+        return struct.pack("3i", 123, os.getuid(), os.getgid())
 
 
 class TrayBridgeTest(HostTestCase):
@@ -325,6 +331,7 @@ class Toggle(TrayBridgeTest):
         """SPEC-11.7: a plugin tunnel that is up counts even with the switch off -> like vpn_off()."""
         self.add("home.conf")
         self.host.ifaces = {"home"}  # the plugin's interface (SPEC-5.3), not brought up by this instance
+        self.host.owned_ifaces = {"home"}
         response = self.toggle()
         self.assertIs(response["ok"], True, response)
         self.assertEqual(self.host.ifaces, set())
@@ -363,15 +370,42 @@ class DisablePlugin(TrayBridgeTest):
         self.assertIs(self.status()["vpn_on"], False)
 
     def test_vpn_stays_off_after_reenabling(self):
-        """SPEC-11.8 -> SPEC-10.3: after disable_plugin and set_plugin_enabled(True) the VPN does not come back."""
+        """The desktop launcher restores the tray without starting a tunnel."""
         home = self.add("home.conf")
         self.connect(home)
         self.assertIs(self.ask({"action": "disable_plugin"}).get("ok"), True)
-        env.run(self.plugin.set_plugin_enabled(True))
         mark = self.host.mark()
+        for _ in range(2):
+            self.assertEqual(self.ask({"action": "enable_plugin"}), {"ok": True, "enabled": True})
+        self.assertEqual(self.selected(), home)
         self.run_watchdog(600, dict(GAMING_MODE))
         self.assertEqual(self.host.ups_since(mark), [])
         self.assertIs(self.status()["connected"], False)
+
+
+class TrayPermissions(TrayBridgeTest):
+    def test_other_local_users_cannot_read_or_control_the_plugin(self):
+        peer = Mock()
+        peer.getsockopt.return_value = struct.pack("3i", 123, 1001, 1001)
+        with env.patched("_desktop_uid", lambda: 1000), patch.object(FakeWriter, "get_extra_info", return_value=peer):
+            for action in ("status", "toggle", "select_config", "enable_plugin", "disable_plugin",
+                           "check_updates", "install_update", "log"):
+                self.assertEqual(self.ask({"action": action}), {"ok": False, "error": "Нет доступа к Decky VPN."})
+
+    def test_the_desktop_user_and_root_can_install_from_the_tray_socket(self):
+        peer = Mock()
+        request = {"action": "install_update", "version": "1.4.0"}
+        install = AsyncMock(return_value={"ok": True})
+        with env.patched("_desktop_uid", lambda: 1000), \
+                patch.object(FakeWriter, "get_extra_info", return_value=peer), \
+                patch.object(self.plugin, "install_update", install):
+            peer.getsockopt.return_value = struct.pack("3i", 123, 1001, 1001)
+            self.assertFalse(self.ask(request)["ok"])
+            install.assert_not_awaited()
+            for uid in (1000, 0):
+                peer.getsockopt.return_value = struct.pack("3i", 123, uid, uid)
+                self.assertTrue(self.ask(request)["ok"])
+            self.assertEqual(install.await_count, 2)
 
 
 if __name__ == "__main__":

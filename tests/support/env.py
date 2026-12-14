@@ -144,6 +144,16 @@ def patched(name, value):
             setattr(m, name, old)
 
 
+# Simulate only the fixed hook the plugin puts in private quick configs.
+OWNERSHIP_HOOK = "PreUp = ip link set dev %i alias io.github.Dilichan.DeckyVPN"
+
+
+def simulate_quick_ownership(path, iface):
+    if OWNERSHIP_HOOK in Path(path).read_text().splitlines():
+        (SYS_NET_DIR / iface / "ifalias").write_text(OWNERSHIP_HOOK.rsplit(" ", 1)[-1])
+
+
+
 def reset_state():
     """Return the plugin to a clean first-run state."""
     for d in (core.CONFIGS_DIR, core.RUN_CONFIGS_DIR, core.PROXY_STATE_DIR):

@@ -1091,6 +1091,7 @@ class StalledTunnel(SleepTestCase):
         model = self.use_daemons(script_of())
         self.add("home.conf")
         self.host.ifaces.add("home")
+        self.host.owned_ifaces.add("home")
         model.start("home", 1, 30)   # handshakes, answers for 30 s, then nothing
         st = self.status()
         self.assertTrue(st["connected"] and not st["vpn_on"], f"precondition: found up, switch off: {st}")
@@ -1333,6 +1334,7 @@ class UapiTunnels:
             self.started += 1
             daemon = Daemon(self.clock.now, *self.script(self.started))
             self.sysfs.add(iface, devtype="tun")
+            env.simulate_quick_ownership(path, iface)
             directory = AMNEZIAWG_DIR if tool == "awg-quick" else WIREGUARD_DIR
             awg = tool == "awg-quick"
             socket = FakeUapiDaemon(directory / f"{iface}.sock",

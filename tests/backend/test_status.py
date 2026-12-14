@@ -14,6 +14,7 @@ from tests.support import env  # noqa: F401  (must stay the first import)
 import contextlib
 import os
 import unittest
+from pathlib import Path
 
 GAMING_MODE = {
     "gaming": True, "gamescope": ["1200:gamescope"], "desktop": [],
@@ -48,6 +49,7 @@ class FakeSystem:
 
     def __init__(self):
         self.ifaces = set()
+        self.owned_ifaces = set()
 
     def run(self, cmd, *args, **kwargs):
         argv = [str(part) for part in cmd]
@@ -58,16 +60,20 @@ class FakeSystem:
                 if iface in self.ifaces:
                     return 1, "", f"{tool}: `{iface}' already exists"
                 self.ifaces.add(iface)
+                if env.OWNERSHIP_HOOK in Path(argv[2]).read_text().splitlines():
+                    self.owned_ifaces.add(iface)
                 return 0, "", ""
             if iface not in self.ifaces:
                 return 1, "", f"{tool}: `{iface}' is not a WireGuard interface"
             self.ifaces.discard(iface)
+            self.owned_ifaces.discard(iface)
             return 0, "", ""
         if tool == "ip" and "link" in argv and ("delete" in argv or "del" in argv):
             iface = argv[argv.index("dev") + 1] if "dev" in argv[:-1] else argv[-1]
             if iface not in self.ifaces:
                 return 1, "", f'Cannot find device "{iface}"'
             self.ifaces.discard(iface)
+            self.owned_ifaces.discard(iface)
             return 0, "", ""
         return 0, "", ""
 
@@ -77,6 +83,7 @@ class FakeSystem:
     def install(self, stack):
         stack.enter_context(env.patched("_run", self.run))
         stack.enter_context(env.patched("_get_active_ifaces", self.active_ifaces))
+        stack.enter_context(env.patched("_is_owned_vpn_iface", lambda iface: iface in self.owned_ifaces and iface in self.ifaces))
         stack.enter_context(env.patched("_mode_evidence", lambda *a, **k: dict(GAMING_MODE)))
         stack.enter_context(env.patched("_tool_available", lambda *a, **k: True))
         return self
@@ -139,6 +146,7 @@ class PluginInterfaceUp(StatusTest):
         home = self.add("home.conf")
         self.add("work.conf")
         self.system.ifaces = {"home"}
+        self.system.owned_ifaces = {"home"}
         st = self.status()
         self.assertIs(st["connected"], True)
         self.assertEqual(st["active_config"], home)
@@ -150,6 +158,7 @@ class PluginInterfaceUp(StatusTest):
         work = self.add("work.conf")
         env.run(self.plugin.set_active_config(work))
         self.system.ifaces = {"home"}
+        self.system.owned_ifaces = {"home"}
         st = self.status()
         self.assertIs(st["connected"], True)
         self.assertEqual(st["active_config"], home)
@@ -159,6 +168,7 @@ class PluginInterfaceUp(StatusTest):
         """SPEC-9.2 with amn0 also up: still connected to home.conf; only amn0 is external (SPEC-9.1)."""
         home = self.add("home.conf")
         self.system.ifaces = {"home", "amn0"}
+        self.system.owned_ifaces = {"home"}
         st = self.status()
         self.assertIs(st["connected"], True)
         self.assertEqual(st["active_config"], home)

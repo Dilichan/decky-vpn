@@ -32,7 +32,9 @@ class StatusApiMixin:
           reconnecting  the switch is on, the tunnel dropped, the watchdog brings it back
           blocked       another VPN is up, the plugin does not connect
         """
-        configs = await self.list_configs()
+        return self._status_for_configs(await self.list_configs())
+
+    def _status_for_configs(self, configs: list) -> dict:
         persisted_active = _setting_get("active_config")
 
         # Supervised proxy protocols (Hysteria 2 / sing-box) are detected by a
@@ -55,9 +57,8 @@ class StatusApiMixin:
             }
         else:
             system_active_ifaces = _get_active_ifaces()
-            plugin_candidates = _plugin_iface_candidates(configs)
-            active_ifaces = system_active_ifaces & plugin_candidates
-            external_ifaces = system_active_ifaces - plugin_candidates
+            active_ifaces = _owned_vpn_ifaces(system_active_ifaces)
+            external_ifaces = system_active_ifaces - active_ifaces
 
             active_config = None
             for conf in configs:
@@ -86,6 +87,7 @@ class StatusApiMixin:
         status["vpn_on"] = vpn_on
         status["profile"] = self._selected_profile(configs, status["active_config"])
         status["state"] = self._summary_state(status, configs, proxy_running)
+        status["update"] = self._update_status()
 
         global _LAST_STATUS_SIGNATURE
         signature = json.dumps(status, sort_keys=True)
@@ -252,7 +254,7 @@ class StatusApiMixin:
 
     async def _disable_plugin(self, reason: str):
         _setting_set(_PLUGIN_ENABLED_SETTING, False)
-        owned_fast = _get_active_ifaces(timeout=1, include_tool_show=False) & _plugin_iface_candidates()
+        owned_fast = _owned_vpn_ifaces(_get_active_ifaces(timeout=1, include_tool_show=False))
         wanted = _vpn_wanted()
         _debug("settings.plugin_enabled.set", enabled=False, reason=reason,
                owned_fast=sorted(owned_fast), vpn_wanted=wanted)

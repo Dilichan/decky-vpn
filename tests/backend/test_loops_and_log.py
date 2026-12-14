@@ -43,6 +43,7 @@ import errno
 import itertools
 import json
 import os
+import struct
 import pwd
 import re
 import shlex
@@ -516,7 +517,10 @@ class CaptureWriter:
         pass
 
     def get_extra_info(self, name, default=None):
-        return default
+        return self if name == "socket" else default
+
+    def getsockopt(self, *_):
+        return struct.pack("3i", 123, os.getuid(), os.getgid())
 
 
 def tray_log(plugin, event, details=None):

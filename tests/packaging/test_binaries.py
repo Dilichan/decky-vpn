@@ -251,6 +251,13 @@ class ElfPortabilityTest(unittest.TestCase):
         # empty list means the scan is broken, not that the rule holds.
         self.assertTrue(self.elves, "no ELF files found in bin/")
 
+    def test_every_elf_is_linux_x86_64_compatible(self):
+        for name, path in self.elves:
+            with self.subTest(elf=name), path.open("rb") as binary:
+                header = binary.read(20)
+                self.assertEqual(header[4:6], b"\x02\x01", "expected little-endian ELF64")
+                self.assertEqual(struct.unpack_from("<H", header, 18)[0], 62, "expected EM_X86_64")
+
     def test_every_elf_is_static_or_needs_only_libc_and_loader(self):
         """SPEC-12.3: each ELF in bin/ is static or depends only on libc.so.6 and ld-linux-x86-64.so.2."""
         for name, path in self.elves:
