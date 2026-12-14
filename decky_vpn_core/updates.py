@@ -7,11 +7,12 @@ import io
 import json
 import re
 import shutil
+import ssl
 import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .core import _DESKTOP_HOME, _PLUGIN_DIR, _STATE_DIR, _debug, _ensure_state_dirs, _run
@@ -21,6 +22,10 @@ RELEASES = f"https://github.com/{REPOSITORY}/releases"
 LATEST_RELEASE = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 MAX_INSTALLER = 16 * 1024 * 1024
 MAX_PAYLOAD = 64 * 1024 * 1024
+SYSTEM_CA_BUNDLES = (
+    Path("/etc/ssl/cert.pem"),                   # SteamOS / Arch
+    Path("/etc/ssl/certs/ca-certificates.crt"),  # Debian / Ubuntu
+)
 
 
 @dataclass(frozen=True)
@@ -50,11 +55,17 @@ def _release_from_metadata(installed: str, release: dict) -> Release | None:
     raise ValueError(f"В выпуске {version} нет установщика с контрольной суммой.")
 
 
+def _github_tls_context() -> ssl.SSLContext:
+    # Decky's bundled Python may use OpenSSL defaults that miss the host CA store.
+    bundle = next((path for path in SYSTEM_CA_BUNDLES if path.is_file()), None)
+    return ssl.create_default_context(cafile=str(bundle) if bundle else None)
+
+
 def _latest_release() -> Release | None:
     installed = json.loads((_PLUGIN_DIR / "package.json").read_text(encoding="utf-8"))["version"]
     request = Request(LATEST_RELEASE, headers={"Accept": "application/vnd.github+json"})
     try:
-        with urlopen(request, timeout=8) as response:
+        with urlopen(request, timeout=8, context=_github_tls_context()) as response:
             metadata = json.loads(response.read(1024 * 1024))
     except HTTPError as error:
         if error.code == 404:
@@ -65,7 +76,7 @@ def _latest_release() -> Release | None:
 
 
 def _prepare_installer(release: Release, stage: Path):
-    with urlopen(release.url, timeout=15) as response:
+    with urlopen(release.url, timeout=15, context=_github_tls_context()) as response:
         desktop = response.read(MAX_INSTALLER + 1)
     if len(desktop) > MAX_INSTALLER or hashlib.sha256(desktop).hexdigest() != release.sha256:
         raise ValueError("Installer size or checksum did not match")
@@ -143,6 +154,8 @@ class UpdateMixin:
             self._update_release = await asyncio.to_thread(_latest_release)
         except Exception as error:
             _debug("update.check_failed", error=str(error))
+            if isinstance(error, URLError) and isinstance(error.reason, ssl.SSLCertVerificationError):
+                return {"ok": False, "error": "Не удалось проверить TLS-сертификат GitHub."}
             return {"ok": False, "error": "Не удалось проверить обновления на GitHub."}
         finally:
             self._update_phase = None

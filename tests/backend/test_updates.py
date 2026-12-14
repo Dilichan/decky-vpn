@@ -5,6 +5,8 @@ from tests.support import env  # noqa: F401
 import base64
 import hashlib
 import io
+import json
+import ssl
 import tarfile
 import tempfile
 import unittest
@@ -65,6 +67,31 @@ class ReleaseTests(unittest.TestCase):
                     else:
                         updates._prepare_installer(release, stage)
                         self.assertTrue((stage / "install.sh").is_file())
+
+    def test_github_requests_use_system_tls_context(self):
+        metadata = {"tag_name": "v1.10.0", "assets": []}
+        desktop = sample_installer()
+        digest = hashlib.sha256(desktop).hexdigest()
+        metadata["assets"].append({"name": "DeckyVPN-1.10.0.desktop", "state": "uploaded",
+                                   "digest": f"sha256:{digest}"})
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)
+            (stage / "package.json").write_text('{"version":"1.3.6"}')
+            bundle = stage / "ca-bundle.pem"
+            bundle.touch()
+            with patch.object(updates, "_PLUGIN_DIR", stage), \
+                    patch.object(updates, "SYSTEM_CA_BUNDLES", (stage / "missing.pem", bundle)), \
+                    patch.object(ssl, "create_default_context") as context, \
+                    patch.object(updates, "urlopen", side_effect=(io.BytesIO(json.dumps(metadata).encode()),
+                                                                io.BytesIO(desktop))) as fetch:
+                release = updates._latest_release()
+                updates._prepare_installer(release, stage)
+            self.assertEqual(release.version, "1.10.0")
+            self.assertEqual(context.call_count, 2)
+            for call in context.call_args_list:
+                self.assertEqual(call.kwargs, {"cafile": str(bundle)})
+            for call in fetch.call_args_list:
+                self.assertIs(call.kwargs["context"], context.return_value)
 
     def test_pending_update_is_shared_and_cannot_be_queued_twice(self):
         plugin = Plugin()
