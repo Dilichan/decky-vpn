@@ -1,6 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">
-  <!-- VPN включён, но не работает: красный щит с «!» (Breeze negative) -->
-  <path d="M11 2 4 4.6v5.8c0 4.4 2.9 8.1 7 9.6 4.1-1.5 7-5.2 7-9.6V4.6z" fill="#da4453"/>
-  <rect x="10" y="6.2" width="2" height="7" rx="1" fill="#fff"/>
-  <circle cx="11" cy="15.8" r="1.25" fill="#fff"/>
+  <rect x="1.8" y="3.4" width="18.4" height="15.2" rx="7.6" fill="#da4453"/>
+  <path d="M11 7.4v4" stroke="#fff" stroke-width="2.1" stroke-linecap="round"/>
+  <circle cx="11" cy="14.5" r="1.1" fill="#fff"/>
 </svg>

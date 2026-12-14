@@ -72,19 +72,26 @@ export const StatusDot: FC<{ state: StatusState }> = ({ state }) => {
   return <div style={statusIndicatorStyle(t, variant, state)} />;
 };
 
-/** Иконка-щит. Путь берётся из активной темы. */
-export const ShieldIcon: FC<{ size?: number; color?: string }> = ({ size, color }) => {
+/** Знак Decky VPN для списка плагинов и оверлея. */
+export const VpnIcon: FC<{ size?: number; color?: string }> = ({ size, color }) => {
   const t = useTheme();
   return (
     <svg
       viewBox="0 0 22 22"
-      fill={color ?? "currentColor"}
+      fill="none"
+      stroke={color ?? "currentColor"}
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
       width={size ?? t.iconMd}
       height={size ?? t.iconMd}
       aria-hidden="true"
       style={{ display: "block" }}
     >
-      <path d={t.shieldPath} />
+      <g transform="rotate(-24 11 11)">
+        <path d="M8 7.4H6.6a3.6 3.6 0 0 0 0 7.2h4.2a3.6 3.6 0 0 0 3.5-2.8" />
+        <path d="M14 14.6h1.4a3.6 3.6 0 0 0 0-7.2h-4.2a3.6 3.6 0 0 0-3.5 2.8" />
+      </g>
     </svg>
   );
 };
@@ -103,8 +110,13 @@ export const TypeBadge: FC<{ protocol: string }> = ({ protocol }) => {
 export const ConfigStateIcon: FC<{ active: boolean; selected: boolean }> = ({ active, selected }) => {
   const t = useTheme();
   const kind = active ? "active" : selected ? "selected" : "idle";
-  const glyph = active ? t.glyphActive : selected ? t.glyphSelected : t.glyphIdle;
-  return <div style={rowGlyphStyle(t, kind)}>{glyph}</div>;
+  return (
+    <svg viewBox="0 0 20 20" style={rowGlyphStyle(t, kind)} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <circle cx="10" cy="10" r="6.4" />
+      {active && <path d="m7.2 10 1.8 1.8 3.8-3.8" strokeLinecap="round" strokeLinejoin="round" />}
+      {!active && selected && <circle cx="10" cy="10" r="2.3" fill="currentColor" stroke="none" />}
+    </svg>
+  );
 };
 
 /** Кнопка контекстного меню профиля. */
@@ -117,7 +129,17 @@ export const ConfigMenuButton: FC<{ onClick: (event: React.MouseEvent<HTMLDivEle
       onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")}
       onMouseLeave={(e) => (e.currentTarget.style.opacity = "0.7")}
     >
-      {t.glyphMenu}
+      <svg viewBox="0 0 18 18" width="18" height="18" fill="currentColor" aria-hidden="true" style={{ display: "block" }}>
+        <circle cx="9" cy="4" r="1.35" />
+        <circle cx="9" cy="9" r="1.35" />
+        <circle cx="9" cy="14" r="1.35" />
+      </svg>
     </div>
   );
 };
+
+export const ImportIcon: FC = () => (
+  <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true" style={{ display: "block", margin: "auto" }}>
+    <path d="M9 4v10M4 9h10" />
+  </svg>
+);

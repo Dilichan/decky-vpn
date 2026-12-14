@@ -42,6 +42,7 @@ _REFRESH_SEC = 5
 
 PLUGIN_DIR = Path(__file__).resolve().parent
 TRAY_ASSET_DIR = PLUGIN_DIR / "assets" / "tray"
+APP_ICON = PLUGIN_DIR / "assets" / "decky-vpn.svg"
 TRAY_ICON_NAMES = ("connected", "disconnected", "busy", "warning", "disabled")
 # Bitmaps for hosts that cannot load the SVG by name (IconThemePath).
 _PIXMAP_SIZES = (22, 32, 48, 64)
@@ -531,7 +532,7 @@ class VpnTray:
         if not shutil.which("notify-send"):
             return
         try:
-            proc = subprocess.Popen(["notify-send", "--app-name=Decky VPN", "--icon=network-vpn", title, body],
+            proc = subprocess.Popen(["notify-send", "--app-name=Decky VPN", f"--icon={APP_ICON}", title, body],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             # Reap it when it exits, so no zombie is left behind.
             threading.Thread(target=proc.wait, daemon=True).start()
@@ -755,7 +756,7 @@ def enable_from_launcher(backend: TrayBackend) -> int:
     error = "Проверьте, что Decky Loader запущен и плагин Decky VPN установлен."
     print(f"Decky VPN. {error}", file=sys.stderr)
     try:
-        subprocess.run(["notify-send", "--app-name=Decky VPN", "--icon=network-vpn",
+        subprocess.run(["notify-send", "--app-name=Decky VPN", f"--icon={APP_ICON}",
                         "Не удалось открыть Decky VPN", error], timeout=5, check=False)
     except (OSError, subprocess.TimeoutExpired):
         pass

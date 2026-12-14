@@ -22,7 +22,7 @@ import {
   routerHook,
 } from "@decky/api";
 
-import { ConfigMenuButton, ConfigStateIcon, ShieldIcon, StatusDot, ToggleRow, TypeBadge } from "./ui/components";
+import { ConfigMenuButton, ConfigStateIcon, ImportIcon, StatusDot, ToggleRow, TypeBadge, VpnIcon } from "./ui/components";
 import { COPY } from "./ui/copy";
 import {
   useTheme,
@@ -141,7 +141,7 @@ const VpnTopBarIndicator: FC = () => {
 
   return (
     <div title={COPY.overlay.tooltip(profile || COPY.overlay.label)} style={overlayStyle(t)}>
-      <ShieldIcon size={t.iconSm} color={t.overlayText} />
+      <VpnIcon size={t.iconSm} color={t.overlayText} />
       <span>{COPY.overlay.label}</span>
     </div>
   );
@@ -569,7 +569,7 @@ const VpnPanel: FC = () => {
             disabled={busy !== null}
             layout="below"
           >
-            {COPY.glyphs.importArrow}
+            <ImportIcon />
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
@@ -611,7 +611,7 @@ export default definePlugin(() => {
     name: "decky-vpn",
     titleView: <span>{COPY.pluginName}</span>,
     content: <VpnPanel />,
-    icon: <ShieldIcon />,
+    icon: <VpnIcon />,
     alwaysRender: false,
     onDismount() {
       uiLog("plugin.dismount", { mode: "globalComponent" });

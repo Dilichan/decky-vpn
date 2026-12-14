@@ -127,21 +127,4 @@ export const COPY = {
     label:   'VPN',
     tooltip: (profile: string) => `VPN · ${profile}`,
   },
-
-  // ─── Символы ─────────────────────────────────────────────────────────────
-  // Используются в glyphActive / glyphSelected / glyphIdle (см. theme.ts).
-  // Дублируются здесь для удобства UX-writer.
-  glyphs: {
-    activeTunnel: '▶',
-    selected:     '●',
-    idle:         '○',
-    wg:           'WG',
-    awg:          'AWG',
-    menuButton:   '⋮',
-    dropdown:     '▾',
-    importArrow:  '+',
-    warning:      '⚠',
-    check:        '✓',
-  },
-
 } as const;

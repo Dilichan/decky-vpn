@@ -29,7 +29,11 @@ class DesktopLauncherTests(unittest.TestCase):
                 self.assertTrue(launcher.is_file())
                 self.assertFalse(launcher.is_symlink())
                 self.assertEqual(launcher.stat().st_mode & 0o777, 0o755)
-                self.assertIn("Categories=Network;", launcher.read_text())
+                entry = launcher.read_text()
+                self.assertIn("Categories=Network;", entry)
+                icon = plugin / "assets" / "decky-vpn.svg"
+                self.assertIn(f"Icon={icon}\n", entry)
+                self.assertTrue(icon.is_file())
 
     def test_home_is_not_used_as_a_desktop_directory(self):
         plugin = Path(__file__).resolve().parents[2]

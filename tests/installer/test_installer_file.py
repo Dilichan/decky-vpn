@@ -35,7 +35,7 @@ TOP = "decky-vpn"
 # SPEC-14.5: the runtime files of the plugin, relative to decky-vpn/.
 RUNTIME_FILES = (
     "plugin.json", "package.json", "main.py", "tray_agent.py",
-    "LICENSE", "README.md", "dist/index.js", "assets/io.github.Dilichan.DeckyVPN.desktop",
+    "LICENSE", "README.md", "dist/index.js", "assets/io.github.Dilichan.DeckyVPN.desktop", "assets/decky-vpn.svg",
     "THIRD_PARTY.md", "licenses/amneziawg-go.txt", "licenses/GPL-2.0.txt",
 )
 TRAY_ICONS = ("connected", "disconnected", "busy", "warning", "disabled")  # SPEC-12.9

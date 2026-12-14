@@ -71,12 +71,6 @@ export const EVA02 = {
   awgText:   '#E86410',
   awgBorder: '#5A1A0A',
 
-  // ─── Строки профилей: иконка-состояние ───────────────────────────────────
-  glyphActive:   '▶',   // активный туннель (цвет: primary)
-  glyphSelected: '●',   // выбранный профиль (цвет: accent)
-  glyphIdle:     '○',   // обычный профиль (цвет: textMuted)
-  glyphMenu:     '⋮',
-
   // ─── Индикатор статуса (ромб: transform rotate(45deg)) ───────────────────
   statusConnBg:   '#BE1B26',
   statusConnGlow: 'rgba(190,27,38,0.6)',
@@ -133,9 +127,6 @@ export const EVA02 = {
   iconSm:   12,
   iconMd:   13,
   iconLg:   18,
-
-  // ─── SVG-путь щита (для shield icon, overlay icon, tray icon) ────────────
-  shieldPath: 'M11 2L3 5.5V12c0 4.2 3.3 7.8 8 8.5 4.7-.7 8-4.3 8-8.5V5.5L11 2z',
 
   // ─── Scan-lines (CSS background-image для панели) ─────────────────────────
   // Применять как дополнительный слой в background:
@@ -203,11 +194,6 @@ export const SYSTEM = {
   awgText:   '#3DBA71',
   awgBorder: '#1A4530',
 
-  glyphActive:   '●',
-  glyphSelected: '●',
-  glyphIdle:     '○',
-  glyphMenu:     '⋮',
-
   // Индикатор статуса — круг (border-radius: 50%)
   statusConnBg:   '#3DBA71',
   statusConnGlow: 'rgba(61,186,113,0.5)',
@@ -255,8 +241,6 @@ export const SYSTEM = {
   iconSm:   12,
   iconMd:   16,
   iconLg:   20,
-
-  shieldPath: 'M11 2L3 5.5V12c0 4.2 3.3 7.8 8 8.5 4.7-.7 8-4.3 8-8.5V5.5L11 2z',
 
   scanLineDark: 'transparent',
   scanLineStep: 0,

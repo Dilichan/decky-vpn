@@ -28,8 +28,7 @@ def _session_data_home():
     return ""
 
 
-def _install_entry(source: Path, target: Path):
-    data = source.read_bytes()
+def _install_entry(data: bytes, target: Path):
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.is_symlink() and target.is_file() and target.read_bytes() == data:
         if target.stat().st_mode & 0o777 != 0o755:
@@ -49,7 +48,12 @@ def _install_entry(source: Path, target: Path):
 
 
 def install_launchers(plugin_dir: Path, home: Path):
-    source = plugin_dir / "assets" / LAUNCHER
+    assets = plugin_dir.resolve() / "assets"
+    icon = str(assets / "decky-vpn.svg")
+    # Desktop Entry string escapes also apply to absolute icon paths.
+    icon = icon.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    entry = (assets / LAUNCHER).read_text(encoding="utf-8")
+    data = entry.replace("Icon=preferences-system-network\n", f"Icon={icon}\n", 1).encode("utf-8")
     locations = [home / ".local" / "share" / "applications"]
     if data_home := _session_data_home():
         data_home = Path(data_home)
@@ -62,7 +66,7 @@ def install_launchers(plugin_dir: Path, home: Path):
         locations.append(desktop)
 
     for location in dict.fromkeys(locations):
-        _install_entry(source, location / LAUNCHER)
+        _install_entry(data, location / LAUNCHER)
 
     if shutil.which("kbuildsycoca6"):
         _user_command("kbuildsycoca6")

@@ -74,7 +74,7 @@ export const statusIndicatorStyle = (
     height: t.statusDotSize,
     flexShrink: 0,
     background: bg,
-    borderRadius: isDiamond ? t.radiusSm : "50%",
+    borderRadius: isDiamond ? "35%" : "50%",
     transform: isDiamond ? "rotate(45deg)" : undefined,
     boxShadow: glow !== "transparent" ? `0 0 8px ${glow}` : "none",
     transition: "background 0.3s, box-shadow 0.3s",
@@ -150,9 +150,8 @@ export const rowGlyphStyle = (
   kind: "active" | "selected" | "idle",
 ): CSSProperties => ({
   width: t.iconLg,
-  textAlign: "center",
-  fontSize: t.fontSizeLg,
-  lineHeight: `${t.iconLg}px`,
+  height: t.iconLg,
+  display: "block",
   color: kind === "active" ? t.primary : kind === "selected" ? t.accent : t.textMuted,
 });
 
@@ -161,8 +160,6 @@ export const menuButtonStyle = (t: Theme): CSSProperties => ({
   cursor: "pointer",
   padding: "4px 10px",
   borderRadius: t.radiusXs,
-  fontSize: 18,
-  lineHeight: 1,
   color: t.textSecondary,
   opacity: 0.7,
   userSelect: "none",

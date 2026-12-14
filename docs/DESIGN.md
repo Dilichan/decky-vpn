@@ -112,7 +112,7 @@ Gaming/Desktop, конфликт с другим VPN плагин решает �
 
 Что можно кастомизировать:
 
-- status indicator: точка, щит, pill, badge, compact row icon;
+- status indicator: точка, pill, badge, compact row icon;
 - цвета on/off/busy/error/disabled;
 - размер иконок;
 - тексты состояний;
@@ -217,16 +217,17 @@ body, но title должен быть понятным обычному пол�
 
 ### Иконки состояний
 
-Пять SVG (имена фиксированы):
+Две сцепленные петли обозначают подключение. Одноцветный знак используется в
+Gaming Mode, двухцветный — на ярлыках и в уведомлениях KDE.
+
+Для трея используются пять SVG (имена фиксированы):
 
 ```text
-assets/tray/connected.svg      VPN работает: зелёный щит с галочкой
-assets/tray/busy.svg           подключение / переподключение: синий щит с точками
-assets/tray/warning.svg        VPN включён, но не работает (сервер не отвечает,
-                               плагин не отвечает): красный щит с «!»
-assets/tray/disconnected.svg   VPN выключен (в том числе когда работает другой
-                               VPN): контур щита цветом текста панели
-assets/tray/disabled.svg       плагин выключен: бледный перечёркнутый контур
+assets/tray/connected.svg      VPN работает: зелёный фон и сцепленные петли
+assets/tray/busy.svg           подключение / переподключение: синий фон и три точки
+assets/tray/warning.svg        сервер или плагин не отвечает: красный фон и «!»
+assets/tray/disconnected.svg   VPN выключен: контур и короткая черта
+assets/tray/disabled.svg       плагин выключен: приглушённый контур и знак паузы
 ```
 
 Правила:
@@ -271,13 +272,13 @@ Tooltip: `Decky VPN` и та же строка статуса. Уведомле�
 Текущий индикатор:
 
 - маленький круглый badge;
-- shield icon;
+- значок плагина;
 - зеленый connected state;
 - показывается только при подключенном VPN.
 
 Можно предложить:
 
-- новый shield/icon;
+- новый значок плагина;
 - другой connected color;
 - вариант busy/warning;
 - размер;
@@ -364,7 +365,7 @@ src/ui/theme.ts
 Менять в первую очередь:
 
 - `src/ui/theme.ts`
-  Цвета, размеры, радиусы, shield path, reusable styles.
+  Цвета, размеры, радиусы, reusable styles.
 
 - `src/ui/copy.ts`
   Русские тексты и toast copy.

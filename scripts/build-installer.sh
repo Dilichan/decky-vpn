@@ -56,7 +56,8 @@ NAME="DeckyVPN-$VERSION.desktop"
 # Runtime files that make up the plugin. Everything else (node_modules, src,
 # tests, docs, bin-paused, source maps) stays out of the package.
 PLUGIN_FILES=(plugin.json package.json main.py tray_agent.py LICENSE README.md dist/index.js
-              assets/io.github.Dilichan.DeckyVPN.desktop THIRD_PARTY.md licenses/amneziawg-go.txt licenses/GPL-2.0.txt)
+              assets/io.github.Dilichan.DeckyVPN.desktop assets/decky-vpn.svg
+              THIRD_PARTY.md licenses/amneziawg-go.txt licenses/GPL-2.0.txt)
 PLUGIN_BINS=(awg awg-quick amneziawg-go wg wg-quick resolvconf)
 
 WORK="$(mktemp -d /tmp/deckyvpn-build.XXXXXX)"
@@ -103,7 +104,7 @@ OUT="$WORK/$NAME"
   printf 'Version=1.5\n'
   printf 'Name=Decky VPN %s — установка\n' "$VERSION"
   printf 'Comment=Устанавливает или обновляет плагин Decky VPN для Decky Loader\n'
-  printf 'Icon=network-vpn\n'
+  printf 'Icon=system-software-install\n'
   printf 'Terminal=true\n'
   printf 'StartupNotify=false\n'
   # Bootstrap that extracts and runs the "#S " script; quoting per the Desktop
