@@ -20,6 +20,8 @@ import asyncio
 import json
 import os
 import struct
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -286,6 +288,40 @@ class SelectConfig(TrayBridgeTest):
         self.assertEqual(self.selected(), home)
 
 
+class ImportConfig(TrayBridgeTest):
+    def import_config(self):
+        with tempfile.TemporaryDirectory(dir=core.CONFIGS_DIR.parent) as directory:
+            source = Path(directory) / "new profile.conf"
+            source.write_text(WG_CONF)
+            return self.ask({"action": "import_config", "path": str(source)})
+
+    def test_import_selects_saved_profile_when_vpn_is_off(self):
+        original = self.add("original.conf")
+        env.run(self.plugin.set_active_config(original))
+        response = self.import_config()
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["name"], "new_profile.conf")
+        self.assertEqual(response["state"]["selected"], response["name"])
+        self.assertIn(response["name"], response["state"]["configs"])
+        self.assertFalse(response["state"]["status"]["vpn_on"])
+
+    def test_import_leaves_current_connection_in_place(self):
+        home = self.add("home.conf")
+        self.connect(home)
+        mark = self.host.mark()
+        response = self.import_config()
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["state"]["selected"], home)
+        self.assertIn(response["name"], response["state"]["configs"])
+        self.assertEqual(self.host.ifaces, {"home"})
+        self.assertEqual(self.host.tunnel_commands(mark), [])
+
+    def test_relative_file_path_is_rejected(self):
+        result = self.ask({"action": "import_config", "path": "profile.conf"})
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.status()["state"], "no_profiles")
+
+
 class DeleteConfig(TrayBridgeTest):
     def test_deleting_connected_profile_updates_the_tray_and_stops_its_tunnel(self):
         home, work = self.add("home.conf"), self.add("work.conf")
@@ -410,7 +446,7 @@ class TrayPermissions(TrayBridgeTest):
         peer = Mock()
         peer.getsockopt.return_value = struct.pack("3i", 123, 1001, 1001)
         with env.patched("_desktop_uid", lambda: 1000), patch.object(FakeWriter, "get_extra_info", return_value=peer):
-            for action in ("status", "toggle", "select_config", "delete_config", "enable_plugin", "disable_plugin",
+            for action in ("status", "toggle", "select_config", "import_config", "delete_config", "enable_plugin", "disable_plugin",
                            "check_updates", "install_update", "log"):
                 self.assertEqual(self.ask({"action": action}), {"ok": False, "error": "Нет доступа к Decky VPN."})
 

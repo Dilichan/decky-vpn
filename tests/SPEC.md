@@ -304,6 +304,8 @@
   `select_profile` (§15.3).
 - **SPEC-11.6a** `delete_config` удаляет сохранённый профиль через общий метод удаления (§6.8)
   и возвращает обновлённый `state`. Запрос требует точное имя из списка профилей.
+- **SPEC-11.6b** `import_config` открывает выбранный абсолютный путь через общий импорт (§6.9)
+  и возвращает обновлённый `state`. Выбор действующего туннеля сохраняется.
 - **SPEC-11.7** `toggle`: если переключатель VPN включён или туннель плагина
   поднят — как `vpn_off()`, иначе — как `vpn_on()` для выбранного профиля.
   В ответе `ok`, `error` (при неудаче) и `state` (как ответ `status`).
@@ -460,11 +462,12 @@ Decky Loader. Тесты этого раздела лежат в `tests/installe
 - **SPEC-14.12** Фаза root (`<script> --root-phase STAGE USER_HOME`, где в
   `STAGE/decky-vpn` лежит распакованный плагин) ставит плагин в
   `USER_HOME/homebrew/plugins/decky-vpn`: владелец `root:root`, каталоги 755,
-  файлы 644, `bin/*` 755. Прежняя версия заменяется целиком — её лишние файлы
-  не остаются. `USER_HOME/homebrew/data/decky-vpn` и
-  `USER_HOME/homebrew/settings` не меняются. Выполняется
-  `systemctl restart plugin_loader.service`. Если `bin/awg` не запускается,
-  фаза завершается с кодом ≠ 0.
+  файлы 644, `bin/*` 755. Сначала проверяются бинарники, затем Decky Loader
+  останавливается и каталог плагина заменяется целиком. После замены
+  установщик запускает Decky Loader. При ошибке запуска возвращается
+  прежний каталог. `USER_HOME/homebrew/data/decky-vpn` и
+  `USER_HOME/homebrew/settings` сохраняются. Эти правила действуют и при
+  обновлении из меню плагина.
   Проверяется без настоящего root: запуск внутри `unshare -r` (там EUID 0 и
   `chown root:root` работает, но только в пространстве имён) с поддельным
   `USER_HOME` и поддельным `systemctl` первым в `PATH`. Ограничение метода:
@@ -532,9 +535,9 @@ PyGObject (`gi`), без D-Bus и без дисплея: `gi` загружает
 - **SPEC-16.2** `menu_model(state, busy=None, checking_updates=False, plugin_version=None)` → список пунктов сверху вниз;
   `state` — ответ `status` моста трея (§11.5) или `None`, если бэкенд
   недоступен; `busy` — действие в процессе (`"on"`, `"off"`, `"switch"`,
-  `"select"`, `"delete"`, `"plugin"`) или `None`. Пункт — словарь с
+  `"select"`, `"import"`, `"delete"`, `"plugin"`) или `None`. Пункт — словарь с
   `kind`: `"status"`, `"label"`, `"separator"`, `"action"` (с `action`: `"toggle"`,
-  `"check_updates"`, `"install_update"`, `"delete_config"` или `"disable_plugin"`,
+  `"check_updates"`, `"install_update"`, `"import_config"`, `"delete_config"` или `"disable_plugin"`,
   `label`, `enabled`) или `"profile"` (с `name`, `label`,
   `checked`, `enabled`).
 - **SPEC-16.3** Первый пункт — единственная строка статуса. Раздел профилей и номер версии

@@ -49,10 +49,10 @@ TOGGLE_OFF_LABEL = "Отключить VPN"                                     
 TOGGLE_ON_LABEL = "Подключить VPN"                                            # SPEC-16.5
 ICONS = ("connected", "disconnected", "busy", "warning", "disabled")          # SPEC-12.9
 ITEM_KINDS = ("status", "label", "separator", "action", "profile")                     # SPEC-16.2
-ACTIONS = ("toggle", "check_updates", "install_update", "delete_config", "disable_plugin")                       # SPEC-16.2
+ACTIONS = ("toggle", "check_updates", "install_update", "import_config", "delete_config", "disable_plugin")                       # SPEC-16.2
 # SPEC-16.2: the action in progress — turn the VPN on / off, switch or select a
 # profile, turn the plugin off.
-BUSY = ("on", "off", "switch", "select", "delete", "plugin")
+BUSY = ("on", "off", "switch", "select", "import", "delete", "plugin")
 
 # ── Backend answers ───────────────────────────────────────────────────────────
 
@@ -341,7 +341,7 @@ class MenuStructure(TrayTestCase):
                 got = sorted((i.get("kind"), i.get("action") or i.get("name") or "")
                              for i in items if i.get("kind") != "separator")
                 expected = sorted([("status", ""), ("action", "toggle"), ("action", "check_updates"),
-                                   ("action", "disable_plugin")]
+                                   ("action", "disable_plugin"), ("action", "import_config")]
                                   + ([("label", ""), ("action", "delete_config")]
                                      + [("profile", c) for c in configs] if configs else []))
                 self.assertEqual(got, expected)
@@ -507,6 +507,32 @@ class ProfileItems(TrayTestCase):
             self.assertIsNone(prepare())
             self.assertEqual(prepare(), {"name": SECOND})
         self.assertIn(self.tray.profile_label(SECOND), tray.confirm.call_args.args[1])
+
+    def test_import_is_available_with_no_profiles_and_uses_file_picker(self):
+        tray = self.tray.VpnTray.__new__(self.tray.VpnTray)
+        tray.run_action = mock.Mock()
+        item, = self.actions(self.menu(bridge_status("no_profiles")), "import_config")
+        self.assertTrue(item["enabled"])
+        tray.on_menu_click(item)
+        self.assertEqual(tray.run_action.call_args.args[:2], ("import", "import_config"))
+        prepare = tray.run_action.call_args.kwargs["prepare"]
+        with mock.patch.object(self.tray.subprocess, "run") as run:
+            run.side_effect = (mock.Mock(returncode=1, stdout=""),
+                               mock.Mock(returncode=0, stdout="/home/deck/Файл VPN.conf\n"))
+            self.assertIsNone(prepare())
+            self.assertEqual(prepare(), {"path": "/home/deck/Файл VPN.conf"})
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[0], "kdialog")
+            self.assertIn("--getopenfilename", cmd)
+
+    def test_confirmation_escapes_filename_and_surfaces_dialog_failure(self):
+        with mock.patch.object(self.tray.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="")
+            self.assertTrue(self.tray.VpnTray.confirm("Удаление", "Удалить <VPN & LAN>?", "Удалить"))
+            self.assertIn("<p>Удалить &lt;VPN &amp; LAN&gt;?</p>", run.call_args.args[0])
+            run.return_value = mock.Mock(returncode=255, stdout="")
+            with self.assertRaises(self.tray.DialogError):
+                self.tray.VpnTray.confirm("Удаление", "Удалить профиль?", "Удалить")
 
     def test_version_is_visible_without_backend(self):
         version = self.tray.installed_version()

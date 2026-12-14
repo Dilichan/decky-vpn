@@ -238,6 +238,18 @@ class TrayBridgeMixin:
         _debug("tray.select_config", name=Path(name).name, ok=res.get("ok"), switched=res.get("switched"))
         return {**res, "state": await self._tray_status()}
 
+    async def _tray_import_config(self, path: str) -> dict:
+        if not Path(path).is_absolute():
+            return {"ok": False, "error": "Выберите файл профиля."}
+        result = await self.import_config_from_path(path)
+        state = await self._tray_status()
+        if result.get("ok") and result.get("name"):
+            status = state["status"]
+            if not status["vpn_on"] and not status["connected"]:
+                await self.set_active_config(result["name"])
+                state = await self._tray_status()
+        return {**result, "state": state}
+
     async def _tray_delete_config(self, name: str) -> dict:
         if name not in await self.list_configs():
             return {"ok": False, "error": "Профиль не найден", "state": await self._tray_status()}
@@ -304,6 +316,8 @@ class TrayBridgeMixin:
                             response = await self._tray_toggle()
                         elif action == "select_config":
                             response = await self._tray_select_config(str(request.get("name", "")))
+                        elif action == "import_config":
+                            response = await self._tray_import_config(str(request.get("path", "")))
                         elif action == "delete_config":
                             response = await self._tray_delete_config(str(request.get("name", "")))
                         elif action == "disable_plugin":

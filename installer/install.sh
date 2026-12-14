@@ -10,7 +10,7 @@
 #   confirm install/update, get the admin password (same flow as the official
 #   Decky installer), then re-run this script as root for the root phase.
 # Root phase (--root-phase STAGE USER_HOME): swap the plugin directory in
-#   place, restart plugin_loader, check the bundled binaries actually run.
+#   place while Decky Loader is stopped. Validate the tools before the swap.
 #
 # User data lives outside the plugin directory (~/homebrew/data/decky-vpn,
 # ~/homebrew/settings/decky-vpn) and is never touched.
@@ -76,24 +76,37 @@ root_phase() {
     fail "инструменты AmneziaWG не запускаются на этой системе"
   fi
 
-  if [[ -e "$dest" ]] && ! mv "$dest" "$swap/old"; then
-    rm -rf "$swap"
+  echo "Остановка Decky Loader перед заменой файлов…"
+  if ! systemctl stop plugin_loader.service; then
+    rm -rf -- "$swap"
+    fail "не удалось остановить Decky Loader, файлы плагина не заменены"
+  fi
+
+  if [[ -e "$dest" || -L "$dest" ]] && ! mv -T -- "$dest" "$swap/old"; then
+    rm -rf -- "$swap"
+    systemctl start plugin_loader.service || fail "старая версия на месте, но Decky Loader не запустился"
     fail "не удалось убрать старую версию"
   fi
-  if ! mv "$swap/new" "$dest"; then
-    if [[ -e "$swap/old" ]]; then
-      mv "$swap/old" "$dest" || fail "не удалось вернуть предыдущую версию из $swap/old"
+
+  restore_previous() {
+    if [[ -e "$swap/old" || -L "$swap/old" ]]; then
+      mv -T -- "$swap/old" "$dest" || fail "не удалось вернуть предыдущую версию из $swap/old"
     fi
-    rm -rf "$swap"
+    rm -rf -- "$swap"
+    systemctl start plugin_loader.service || fail "не удалось запустить Decky Loader после отмены установки"
+  }
+
+  if ! mv -T -- "$swap/new" "$dest"; then
+    restore_previous
     fail "не удалось поставить новую версию"
   fi
 
-  echo "Перезапуск Decky Loader…"
+  echo "Запуск Decky Loader с новой версией…"
   local i
-  if systemctl restart plugin_loader.service; then
+  if systemctl start plugin_loader.service; then
     for i in $(seq 1 20); do
       if systemctl is-active --quiet plugin_loader.service; then
-        rm -rf "$swap"
+        rm -rf -- "$swap"
         if [[ "$mode" == "--update-only" ]] && ! register_update_launchers "$user_home" "$dest"; then
           echo "Не удалось обновить ярлыки Decky VPN."
         fi
@@ -104,14 +117,9 @@ root_phase() {
     done
   fi
 
-  rm -rf "$dest"
-  if [[ -e "$swap/old" ]]; then
-    mv "$swap/old" "$dest" || fail "не удалось вернуть предыдущую версию из $swap/old"
-    rm -rf "$swap"
-    systemctl restart plugin_loader.service || fail "предыдущая версия возвращена, но Decky Loader не запустился"
-  else
-    rm -rf "$swap"
-  fi
+  systemctl stop plugin_loader.service || fail "не удалось остановить Decky Loader для восстановления из $swap"
+  mv -T -- "$dest" "$swap/failed" || fail "не удалось убрать новую версию для восстановления из $swap"
+  restore_previous
   fail "не удалось запустить Decky Loader с новой версией"
 }
 

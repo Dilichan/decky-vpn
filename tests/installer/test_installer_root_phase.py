@@ -82,7 +82,10 @@ SCENARIOS = {
     # modes of the unpacked plugin scrambled the way an unusual umask would leave them
     "fresh": dict(old_version=False, scramble_modes=True, break_awg=False),
     "update": dict(old_version=True, scramble_modes=False, break_awg=False),
-    "broken-awg": dict(old_version=False, scramble_modes=False, break_awg=True),
+    "broken-awg": dict(old_version=True, scramble_modes=False, break_awg=True),
+    "start-fails": dict(old_version=True, scramble_modes=False, break_awg=False, fail_start=True),
+    "stop-fails": dict(old_version=True, scramble_modes=False, break_awg=False, fail_stop=True),
+    "update-only": dict(old_version=True, scramble_modes=False, break_awg=False, update_only=True),
 }
 
 FAILING_FAKE = '''__SHEBANG__
@@ -94,21 +97,24 @@ sys.exit(1)
 '''
 
 SYSTEMCTL_FAKE = '''__SHEBANG__
-# Test double for systemctl: records the call — on "restart" also what is
-# installed at that moment — and reports success and an active service.
+# Test double for systemctl: records the plugin tree as it stops and starts.
 import hashlib, json, os, sys
 args = sys.argv[1:]
 record = {"argv": ["systemctl"] + args}
-if "restart" in args:
+if "stop" in args or "start" in args:
     tree = {}
     for dirpath, dirnames, filenames in os.walk(__DEST__):
         for name in filenames:
             path = os.path.join(dirpath, name)
             with open(path, "rb") as f:
                 tree[os.path.relpath(path, __DEST__)] = hashlib.sha256(f.read()).hexdigest()
-    record["installed_at_restart"] = tree
+    record["installed"] = tree
 with open(__LOG__, "a", encoding="utf-8") as log:
     log.write(json.dumps(record) + "\\n")
+if "stop" in args and __FAIL_STOP__:
+    sys.exit(1)
+if "start" in args and __FAIL_START__ and "old_helper.py" not in tree:
+    sys.exit(1)
 if "is-active" in args and not {"-q", "--quiet"} & set(args):
     print("active")
 sys.exit(0)
@@ -248,7 +254,7 @@ def tearDownModule():
         _WORK = None
 
 
-def make_fakes(fakebin: Path, calls: Path, dest: Path) -> None:
+def make_fakes(fakebin: Path, calls: Path, dest: Path, *, fail_start=False, fail_stop=False) -> None:
     exe = sys.executable
     shebang = f"#!{exe}" if exe and os.path.isabs(exe) and " " not in exe else "#!/usr/bin/env python3"
     fakebin.mkdir(parents=True)
@@ -256,7 +262,9 @@ def make_fakes(fakebin: Path, calls: Path, dest: Path) -> None:
         template = SYSTEMCTL_FAKE if tool == "systemctl" else FAILING_FAKE
         body = (template.replace("__SHEBANG__", shebang)
                 .replace("__LOG__", repr(str(calls)))
-                .replace("__DEST__", repr(str(dest))))
+                .replace("__DEST__", repr(str(dest)))
+                .replace("__FAIL_START__", repr(fail_start))
+                .replace("__FAIL_STOP__", repr(fail_stop)))
         path = fakebin / tool
         path.write_text(body, encoding="utf-8")
         path.chmod(0o755)
@@ -331,14 +339,9 @@ class RootRun:
                 f"--- stdout ---\n{self.out}\n--- stderr ---\n{self.err}\n--- fake commands called ---\n"
                 + ("\n".join(repr(c["argv"]) for c in self.calls) or "(none)"))
 
-    def restarts(self) -> list[dict]:
-        found = []
-        for call in self.calls:
-            argv = call["argv"]
-            if argv[0] == "systemctl" and "restart" in argv:
-                if any(unit in UNITS for unit in argv[argv.index("restart") + 1:]):
-                    found.append(call)
-        return found
+    def loader_calls(self) -> list[dict]:
+        return [call for call in self.calls
+                if call["argv"][0] == "systemctl" and any(unit in call["argv"] for unit in UNITS)]
 
 
 def root_phase(installer: Path, name: str) -> RootRun:
@@ -389,13 +392,16 @@ def root_phase(installer: Path, name: str) -> RootRun:
     root_home = base / "root-home"
     root_home.mkdir()
     fakebin, calls = base / "fakebin", base / "calls.jsonl"
-    make_fakes(fakebin, calls, dest)
+    make_fakes(fakebin, calls, dest, fail_start=config.get("fail_start", False),
+               fail_stop=config.get("fail_stop", False))
     env = {k: v for k, v in os.environ.items() if k not in DROPPED_ENV}
     env.update(HOME=str(root_home), USER="root", LOGNAME="root", SUDO_USER=getpass.getuser(),
                PATH=f"{fakebin}{os.pathsep}{os.environ.get('PATH') or '/usr/local/bin:/usr/bin:/bin'}",
                DBUS_SYSTEM_BUS_ADDRESS=DEAD_BUS, DBUS_SESSION_BUS_ADDRESS=DEAD_BUS)
     cmd = [unshare_root(), "-r", shutil.which("bash") or "/bin/bash", str(script),
            "--root-phase", str(stage), str(user_home)]
+    if config.get("update_only"):
+        cmd.append("--update-only")
     check_sandbox(cmd, env, fakebin, user_home, base)
 
     plugins_before = sorted(os.listdir(plugins))
@@ -497,18 +503,13 @@ class FreshInstallTest(RootPhaseTestCase):
             with self.subTest(sub):
                 self.assertEqual(self.r.user_data_after[sub], self.r.user_data_before[sub])
 
-    def test_restarts_plugin_loader(self):
-        """SPEC-14.12: runs `systemctl restart plugin_loader.service`."""
-        self.assertTrue(self.r.restarts(), "no `systemctl restart plugin_loader.service`\n" + self.r.report())
-
-    def test_restart_comes_after_the_new_version_is_in_place(self):
-        """SPEC-14.12: the restart that loads the plugin happens once the new version
-        is installed (otherwise Decky would come back with the old files)."""
+    def test_loader_stops_before_swap_and_starts_with_the_new_files(self):
         expected = {rel: hashlib.sha256(data).hexdigest() for rel, data in self.r.expected_files.items()}
-        restarts = self.r.restarts()
-        self.assertTrue(restarts, self.r.report())
-        self.assertTrue(any(call.get("installed_at_restart") == expected for call in restarts),
-                        "at no restart was exactly the new version installed\n" + self.r.report())
+        stop, start, probe = self.r.loader_calls()
+        self.assertEqual([call["argv"][1] for call in (stop, start, probe)], ["stop", "start", "is-active"])
+        before = self.r.dest.name in self.r.plugins_before
+        self.assertEqual(stop["installed"], old_hashes() if before else {})
+        self.assertEqual(start["installed"], expected)
 
 
 class UpdateTest(FreshInstallTest):
@@ -529,6 +530,40 @@ class UpdateTest(FreshInstallTest):
         self.assertEqual(self.r.other_plugin_after, self.r.other_plugin_before)
 
 
+class InPluginUpdateTest(UpdateTest):
+    SCENARIO = "update-only"
+
+
+def old_hashes():
+    return {rel: hashlib.sha256(text.encode()).hexdigest() for rel, text in OLD_VERSION.items()}
+
+
+class StartFailureTest(RootPhaseTestCase):
+    SCENARIO = "start-fails"
+
+    def test_restores_old_files_and_starts_loader_again(self):
+        self.assertNotEqual(self.r.rc, 0, self.r.report())
+        calls = self.r.loader_calls()
+        self.assertEqual([call["argv"][1] for call in calls], ["stop", "start", "stop", "start"])
+        self.assertEqual(calls[-1]["installed"], old_hashes())
+        files, _, _ = installed_tree(self.r.dest)
+        self.assertEqual(files, {rel: text.encode() for rel, text in OLD_VERSION.items()})
+        self.assertEqual(self.r.plugins_after, self.r.plugins_before)
+        self.assertEqual(self.r.user_data_after, self.r.user_data_before)
+
+
+class StopFailureTest(RootPhaseTestCase):
+    SCENARIO = "stop-fails"
+
+    def test_leaves_previous_version_in_place_if_loader_cannot_stop(self):
+        self.assertNotEqual(self.r.rc, 0, self.r.report())
+        self.assertEqual([call["argv"][1] for call in self.r.loader_calls()], ["stop"])
+        files, _, _ = installed_tree(self.r.dest)
+        self.assertEqual(files, {rel: text.encode() for rel, text in OLD_VERSION.items()})
+        self.assertEqual(self.r.plugins_after, self.r.plugins_before)
+        self.assertEqual(self.r.user_data_after, self.r.user_data_before)
+
+
 class AwgNotRunnableTest(RootPhaseTestCase):
     """STAGE holds a bin/awg that cannot be executed on this system."""
     SCENARIO = "broken-awg"
@@ -537,6 +572,10 @@ class AwgNotRunnableTest(RootPhaseTestCase):
         """SPEC-14.12: if bin/awg does not run, the root phase exits with a code ≠ 0."""
         self.assertIsNotNone(self.r.rc)
         self.assertNotEqual(self.r.rc, 0, self.r.report())
+        self.assertEqual(self.r.loader_calls(), [])
+        files, _, _ = installed_tree(self.r.dest)
+        self.assertEqual(files, {rel: text.encode() for rel, text in OLD_VERSION.items()})
+        self.assertEqual(self.r.user_data_after, self.r.user_data_before)
 
 
 if __name__ == "__main__":

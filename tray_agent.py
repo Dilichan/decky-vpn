@@ -12,13 +12,13 @@ SVG icon itself at the panel's size, so it stays sharp and keeps its colours;
 the old Gtk.StatusIcon went through XEmbed and xembedsniproxy, which grabs a
 small bitmap of the icon window and scales it up.
 
-The menu shows one status line and then only things the user can do: turn the
-VPN on or off, pick or delete a profile, update the plugin and turn it off. Everything else (reconnects, stepping aside for another VPN) happens in
-the backend by itself.
+The menu shows the VPN status and actions to manage the connection, profiles
+and updates. Connection monitoring and recovery stay in the backend.
 """
 
 import argparse
 import hashlib
+from html import escape
 import json
 import os
 import shutil
@@ -50,7 +50,7 @@ TOGGLE_ON = "Подключить VPN"
 TOGGLE_OFF = "Отключить VPN"
 DISABLE_PLUGIN = "Выключить плагин"
 BUSY_TEXT = {"on": "Подключение…", "off": "Отключение…", "switch": "Смена профиля…", "select": "Выбор профиля…",
-             "delete": "Удаление профиля…", "plugin": "Выключение…"}
+             "import": "Импорт профиля…", "delete": "Удаление профиля…", "plugin": "Выключение…"}
 # Backend states in which the plugin's tunnel is (or is being) up.
 _TUNNEL_STATES = ("connecting", "connected", "no_response", "reconnecting")
 
@@ -71,7 +71,7 @@ def describe(state: dict | None, busy: str | None = None) -> dict:
     """
     What the tray shows for a backend `status` response:
     status line, icon, and the main action (label, enabled, turns_off).
-    `busy` is the action in flight ("on", "off", "switch", "select", "delete", "plugin") or None.
+    `busy` is the action in flight ("on", "off", "switch", "select", "import", "delete", "plugin") or None.
 
     Icon colour says what the plugin's own VPN is doing: green — works,
     blue — connecting, red — on but not working, white outline — off.
@@ -156,6 +156,8 @@ def menu_model(state: dict | None, busy: str | None = None, *, checking_updates:
             })
         items.append({"kind": "action", "action": "delete_config", "label": "Удалить профиль…",
                       "enabled": ok and not busy})
+    items.append({"kind": "action", "action": "import_config", "label": "Добавить профиль…",
+                  "enabled": ok and not busy})
     items.append({"kind": "separator"})
     items.append({
         "kind": "action",
@@ -198,6 +200,27 @@ def dbusmenu_properties(item: dict) -> dict:
         props["toggle-type"] = "radio"
         props["toggle-state"] = 1 if item.get("checked") else 0
     return props
+
+
+class DialogError(RuntimeError):
+    """The desktop dialog failed to open or complete."""
+
+
+def desktop_dialog(title: str, *args: str) -> str | None:
+    try:
+        result = subprocess.run(
+            ["kdialog", "--title", title, *args],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise DialogError("Время ожидания диалога истекло.") from error
+    except OSError as error:
+        raise DialogError("Не удалось запустить KDialog.") from error
+    if result.returncode == 1:
+        return None
+    if result.returncode != 0:
+        raise DialogError(f"Не удалось открыть диалог KDE (код {result.returncode}).")
+    return result.stdout.removesuffix("\n")
 
 
 class TrayBackend:
@@ -652,6 +675,8 @@ class VpnTray:
                 self.toggle()
             elif item["action"] in ("check_updates", "install_update"):
                 self.update(item.get("version"))
+            elif item["action"] == "import_config":
+                self.import_profile()
             elif item["action"] == "delete_config":
                 self.delete_profile()
             elif item["action"] == "disable_plugin":
@@ -673,8 +698,9 @@ class VpnTray:
                     response = self.backend.request("install_update", version=version)
             else:
                 response = self.backend.request("check_updates")
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            response = {"ok": False, "error": "Не удалось выполнить обновление."}
+        except (DialogError, OSError, ValueError) as error:
+            response = {"ok": False, "error": str(error) if isinstance(error, DialogError)
+                        else "Не удалось выполнить обновление."}
         GLib.idle_add(self._finish_update, version, response)
 
     def _finish_update(self, version: str | None, response: dict | None):
@@ -695,11 +721,8 @@ class VpnTray:
 
     @staticmethod
     def confirm(title: str, message: str, button: str) -> bool:
-        return subprocess.run(
-            ["zenity", "--question", f"--title={title}", "--no-markup", "--default-cancel", "--timeout=60",
-             f"--ok-label={button}", "--cancel-label=Отмена", f"--text={message}"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=65,
-        ).returncode == 0
+        return desktop_dialog(title, "--continue-label", button,
+                              "--warningcontinuecancel", f"<p>{escape(message)}</p>") is not None
 
     def run_action(self, busy: str, action: str, on_done, *, prepare=None, **payload):
         if self.busy:
@@ -765,6 +788,20 @@ class VpnTray:
         switching = self.vpn_status().get("state") in _TUNNEL_STATES
         self.run_action("switch" if switching else "select", "select_config", done, name=name)
 
+    def import_profile(self):
+        def prepare():
+            path = desktop_dialog("Добавить профиль VPN", "--getopenfilename", f"{Path.home()}/")
+            return {"path": path} if path else None
+
+        def done(response: dict):
+            if response.get("ok"):
+                title = "Профиль обновлён" if response.get("replaced") else "Профиль добавлен"
+                self.notify(title, profile_label(response.get("name")))
+            else:
+                self.notify("Не удалось добавить профиль", response.get("error") or "Неизвестная ошибка")
+
+        self.run_action("import", "import_config", done, prepare=prepare)
+
     def delete_profile(self):
         configs = tuple((self.state or {}).get("configs") or ())
         if not configs:
@@ -775,14 +812,8 @@ class VpnTray:
             if len(configs) > 1:
                 choices = {str(i): candidate for i, candidate in enumerate(configs, 1)}
                 rows = [value for key, candidate in choices.items() for value in (key, profile_label(candidate))]
-                result = subprocess.run(
-                    ["zenity", "--list", "--title=Удаление профиля", "--text=Выберите профиль",
-                     "--column=ID", "--column=Профиль", "--hide-column=1", "--print-column=1",
-                     "--ok-label=Далее", "--cancel-label=Отмена", "--width=360", "--height=300",
-                     "--timeout=60", "--", *rows],
-                    capture_output=True, text=True, timeout=65,
-                )
-                name = choices.get(result.stdout.strip()) if result.returncode == 0 else None
+                choice = desktop_dialog("Удаление профиля", "--menu", "Выберите профиль", "--", *rows)
+                name = choices.get(choice)
                 if name is None:
                     return None
 
