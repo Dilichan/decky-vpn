@@ -149,31 +149,32 @@ class ConfigApiMixin:
         the selected profile clears the selection and turns the VPN switch off.
         """
         name = _profile_file_name(name)
-        try:
-            present = bool(name) and _config_file_stat(name) is not None
-        except OSError:
-            present = False
-        if not present:
-            _debug("config.delete.not_found", name=name)
-            return {"ok": False, "error": "Профиль не найден"}
-        if _config_active(name):
-            _debug("config.delete.active_down", name=name)
-            down = await self.vpn_down(name)
-            if not down.get("ok"):
-                return {"ok": False, "error": "Не удалось отключить VPN перед удалением профиля"}
-        try:
-            _debug("config.delete.start", name=name, active_config=_setting_get("active_config"))
-            _cleanup_quick_config(name)
-            _unlink_config(name)  # a symlink itself, never its target
-            _invalidate_config_cache(name)
-            if _setting_get("active_config") == name:
-                _setting_set("active_config", None)
-                _set_vpn_wanted(False)
-            _debug("config.delete.ok", name=name)
-            return {"ok": True}
-        except Exception as e:
-            _debug("config.delete.fail", name=name, error=str(e))
-            return {"ok": False, "error": "Не удалось удалить профиль"}
+        async with self._get_tunnel_lock():
+            try:
+                present = bool(name) and _config_file_stat(name) is not None
+            except OSError:
+                present = False
+            if not present:
+                _debug("config.delete.not_found", name=name)
+                return {"ok": False, "error": "Профиль не найден"}
+            if _config_active(name):
+                _debug("config.delete.active_down", name=name)
+                down = await self._vpn_down_locked(name)
+                if not down.get("ok"):
+                    return {"ok": False, "error": "Не удалось отключить VPN перед удалением профиля"}
+            try:
+                _debug("config.delete.start", name=name, active_config=_setting_get("active_config"))
+                _cleanup_quick_config(name)
+                _unlink_config(name)  # a symlink itself, never its target
+                _invalidate_config_cache(name)
+                if _setting_get("active_config") == name:
+                    _setting_set("active_config", None)
+                    _set_vpn_wanted(False)
+                _debug("config.delete.ok", name=name)
+                return {"ok": True}
+            except Exception as e:
+                _debug("config.delete.fail", name=name, error=str(e))
+                return {"ok": False, "error": "Не удалось удалить профиль"}
 
     async def import_config_from_path(self, path: str) -> dict:
         """

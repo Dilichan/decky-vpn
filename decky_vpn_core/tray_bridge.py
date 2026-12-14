@@ -238,6 +238,12 @@ class TrayBridgeMixin:
         _debug("tray.select_config", name=Path(name).name, ok=res.get("ok"), switched=res.get("switched"))
         return {**res, "state": await self._tray_status()}
 
+    async def _tray_delete_config(self, name: str) -> dict:
+        if name not in await self.list_configs():
+            return {"ok": False, "error": "Профиль не найден", "state": await self._tray_status()}
+        result = await self.delete_config(name)
+        return {**result, "name": name, "state": await self._tray_status()}
+
     async def _tray_disable_plugin(self) -> dict:
         """Turn the plugin off from the tray; the tray agent then quits by itself."""
         await self._disable_plugin("tray.disable_plugin")
@@ -298,6 +304,8 @@ class TrayBridgeMixin:
                             response = await self._tray_toggle()
                         elif action == "select_config":
                             response = await self._tray_select_config(str(request.get("name", "")))
+                        elif action == "delete_config":
+                            response = await self._tray_delete_config(str(request.get("name", "")))
                         elif action == "disable_plugin":
                             response = await self._tray_disable_plugin()
                         elif action == "enable_plugin":

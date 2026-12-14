@@ -286,6 +286,28 @@ class SelectConfig(TrayBridgeTest):
         self.assertEqual(self.selected(), home)
 
 
+class DeleteConfig(TrayBridgeTest):
+    def test_deleting_connected_profile_updates_the_tray_and_stops_its_tunnel(self):
+        home, work = self.add("home.conf"), self.add("work.conf")
+        self.connect(home)
+        response = self.ask({"action": "delete_config", "name": home})
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["state"], self.ask({"action": "status"}))
+        self.assertEqual(response["state"]["configs"], [work])
+        self.assertFalse(response["state"]["status"]["vpn_on"])
+        self.assertEqual(self.host.ifaces, set())
+
+    def test_deleting_inactive_profile_leaves_connected_profile_running(self):
+        home, work = self.add("home.conf"), self.add("work.conf")
+        self.connect(home)
+        for name in ("../" + home, "missing.conf"):
+            self.assertFalse(self.ask({"action": "delete_config", "name": name})["ok"])
+        response = self.ask({"action": "delete_config", "name": work})
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["state"]["configs"], [home])
+        self.assertEqual(self.host.ifaces, {"home"})
+
+
 class Toggle(TrayBridgeTest):
     def toggle(self):
         response = self.ask({"action": "toggle"})
@@ -388,7 +410,7 @@ class TrayPermissions(TrayBridgeTest):
         peer = Mock()
         peer.getsockopt.return_value = struct.pack("3i", 123, 1001, 1001)
         with env.patched("_desktop_uid", lambda: 1000), patch.object(FakeWriter, "get_extra_info", return_value=peer):
-            for action in ("status", "toggle", "select_config", "enable_plugin", "disable_plugin",
+            for action in ("status", "toggle", "select_config", "delete_config", "enable_plugin", "disable_plugin",
                            "check_updates", "install_update", "log"):
                 self.assertEqual(self.ask({"action": action}), {"ok": False, "error": "Нет доступа к Decky VPN."})
 

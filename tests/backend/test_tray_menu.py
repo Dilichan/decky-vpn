@@ -48,11 +48,11 @@ TURNS_OFF = ("connecting", "connected", "no_response", "reconnecting")        # 
 TOGGLE_OFF_LABEL = "Отключить VPN"                                            # SPEC-16.5
 TOGGLE_ON_LABEL = "Подключить VPN"                                            # SPEC-16.5
 ICONS = ("connected", "disconnected", "busy", "warning", "disabled")          # SPEC-12.9
-ITEM_KINDS = ("status", "separator", "action", "profile")                     # SPEC-16.2
-ACTIONS = ("toggle", "check_updates", "install_update", "disable_plugin")                       # SPEC-16.2
+ITEM_KINDS = ("status", "label", "separator", "action", "profile")                     # SPEC-16.2
+ACTIONS = ("toggle", "check_updates", "install_update", "delete_config", "disable_plugin")                       # SPEC-16.2
 # SPEC-16.2: the action in progress — turn the VPN on / off, switch or select a
 # profile, turn the plugin off.
-BUSY = ("on", "off", "switch", "select", "plugin")
+BUSY = ("on", "off", "switch", "select", "delete", "plugin")
 
 # ── Backend answers ───────────────────────────────────────────────────────────
 
@@ -333,8 +333,7 @@ class MenuStructure(TrayTestCase):
                                  f"more than one status line: {items!r}")
 
     def test_no_other_lines(self):
-        """SPEC-16.3 / SPEC-16.4 / SPEC-16.6: apart from separators the menu is exactly the status line,
-        the toggle, profiles when there are two or more, and the update and disable actions."""
+        """SPEC-16.3 / SPEC-16.4 / SPEC-16.6: only documented rows appear."""
         for what, state, busy in all_cases():
             with self.subTest(case=what):
                 items = self.menu(state, busy)
@@ -343,7 +342,8 @@ class MenuStructure(TrayTestCase):
                              for i in items if i.get("kind") != "separator")
                 expected = sorted([("status", ""), ("action", "toggle"), ("action", "check_updates"),
                                    ("action", "disable_plugin")]
-                                  + ([("profile", c) for c in configs] if len(configs) >= 2 else []))
+                                  + ([("label", ""), ("action", "delete_config")]
+                                     + [("profile", c) for c in configs] if configs else []))
                 self.assertEqual(got, expected)
 
     def test_update_check_disables_only_its_own_menu_item(self):
@@ -461,17 +461,63 @@ class ToggleItem(TrayTestCase):
 
 
 class ProfileItems(TrayTestCase):
-    def test_no_profile_items_with_fewer_than_two_profiles(self):
-        """SPEC-16.6: no `profile` items with no profile or a single one."""
-        cases = [("no profiles", bridge_status("no_profiles"))]
-        cases += [(f"one profile, state={s}", bridge_status(s, (PROFILE,))) for s in STATES if s != "no_profiles"]
-        for what, state in cases:
-            for busy in (None, *BUSY):
-                with self.subTest(case=what, busy=busy):
-                    self.assertEqual(self.profiles(self.menu(state, busy)), [])
+    def test_single_profile_is_visible_and_can_be_deleted(self):
+        self.assertEqual(self.profiles(self.menu(bridge_status("no_profiles"))), [])
+        items = self.menu(bridge_status("off", (PROFILE,)))
+        profile, = self.profiles(items)
+        self.assertEqual(profile["name"], PROFILE)
+        self.assertTrue(profile["checked"])
+        self.assertFalse(profile["enabled"])
+        self.assertTrue(self.actions(items, "delete_config")[0]["enabled"])
+        busy = self.menu(bridge_status("off", (PROFILE,)), "delete")
+        self.assertFalse(self.actions(busy, "delete_config")[0]["enabled"])
+
+    def test_menu_click_changes_the_profile(self):
+        tray = self.tray.VpnTray.__new__(self.tray.VpnTray)
+        tray.select_profile = mock.Mock()
+        items = self.profiles(self.menu(bridge_status("off", (PROFILE, SECOND), PROFILE)))
+        for item in items:
+            tray.on_menu_click(item)
+        tray.select_profile.assert_called_once_with(SECOND)
+
+    def test_stale_menu_click_cannot_select_a_different_profile(self):
+        notifier = self.tray.StatusNotifier.__new__(self.tray.StatusNotifier)
+        notifier.item_ids = {}
+        notifier.next_item_id = 1
+        notifier.on_click = mock.Mock()
+        notifier._set_items(self.menu(bridge_status("off", (PROFILE, SECOND, THIRD), PROFILE)))
+        removed, = [i for i, item in notifier.items_by_id.items() if item.get("name") == SECOND]
+        surviving, = [i for i, item in notifier.items_by_id.items() if item.get("name") == THIRD]
+        notifier._set_items(self.menu(bridge_status("off", (PROFILE, THIRD), PROFILE)))
+        notifier._activate_item(removed)
+        notifier.on_click.assert_not_called()
+        notifier._activate_item(surviving)
+        self.assertEqual(notifier.on_click.call_args.args[0]["name"], THIRD)
+
+    def test_delete_uses_chosen_name_and_requires_confirmation(self):
+        tray = self.tray.VpnTray.__new__(self.tray.VpnTray)
+        tray.state = bridge_status("off", (PROFILE, SECOND), PROFILE)
+        tray.run_action = mock.Mock()
+        tray.confirm = mock.Mock(side_effect=(False, True))
+        tray.on_menu_click(self.actions(self.menu(tray.state), "delete_config")[0])
+        self.assertEqual(tray.run_action.call_args.args[:2], ("delete", "delete_config"))
+        prepare = tray.run_action.call_args.kwargs["prepare"]
+        with mock.patch.object(self.tray.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="2\n")
+            self.assertIsNone(prepare())
+            self.assertEqual(prepare(), {"name": SECOND})
+        self.assertIn(self.tray.profile_label(SECOND), tray.confirm.call_args.args[1])
+
+    def test_version_is_visible_without_backend(self):
+        version = self.tray.installed_version()
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        items = self.tray.menu_model(None, plugin_version=version)
+        label, = [item for item in items if item["kind"] == "label"]
+        self.assertEqual(self.tray.dbusmenu_properties(label),
+                         {"label": f"Decky VPN · {version}", "enabled": False})
 
     def test_one_item_per_profile_in_configs_order(self):
-        """SPEC-16.6: two or more profiles -> one `profile` item each, in the order of `configs`."""
+        """SPEC-16.6: any number of profiles -> one `profile` item each, in the order of `configs`."""
         for configs in ((PROFILE, SECOND), (PROFILE, SECOND, THIRD), (THIRD, SECOND, PROFILE)):
             for state_name in STATES:
                 if state_name == "no_profiles":

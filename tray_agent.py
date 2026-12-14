@@ -13,8 +13,7 @@ the old Gtk.StatusIcon went through XEmbed and xembedsniproxy, which grabs a
 small bitmap of the icon window and scales it up.
 
 The menu shows one status line and then only things the user can do: turn the
-VPN on or off, pick a profile (when there are several) and turn the plugin
-off. Everything else (reconnects, stepping aside for another VPN) happens in
+VPN on or off, pick or delete a profile, update the plugin and turn it off. Everything else (reconnects, stepping aside for another VPN) happens in
 the backend by itself.
 """
 
@@ -51,7 +50,7 @@ TOGGLE_ON = "Подключить VPN"
 TOGGLE_OFF = "Отключить VPN"
 DISABLE_PLUGIN = "Выключить плагин"
 BUSY_TEXT = {"on": "Подключение…", "off": "Отключение…", "switch": "Смена профиля…", "select": "Выбор профиля…",
-             "plugin": "Выключение…"}
+             "delete": "Удаление профиля…", "plugin": "Выключение…"}
 # Backend states in which the plugin's tunnel is (or is being) up.
 _TUNNEL_STATES = ("connecting", "connected", "no_response", "reconnecting")
 
@@ -72,7 +71,7 @@ def describe(state: dict | None, busy: str | None = None) -> dict:
     """
     What the tray shows for a backend `status` response:
     status line, icon, and the main action (label, enabled, turns_off).
-    `busy` is the action in flight ("on", "off", "switch", "select", "plugin") or None.
+    `busy` is the action in flight ("on", "off", "switch", "select", "delete", "plugin") or None.
 
     Icon colour says what the plugin's own VPN is doing: green — works,
     blue — connecting, red — on but not working, white outline — off.
@@ -120,11 +119,19 @@ def describe(state: dict | None, busy: str | None = None) -> dict:
             "toggle": TOGGLE_ON, "toggle_enabled": True, "turns_off": False}
 
 
-def menu_model(state: dict | None, busy: str | None = None, *, checking_updates: bool = False) -> list[dict]:
+def installed_version() -> str:
+    try:
+        version = json.loads((PLUGIN_DIR / "package.json").read_text(encoding="utf-8")).get("version")
+        return version if isinstance(version, str) and version else "не определена"
+    except (OSError, ValueError, AttributeError):
+        return "не определена"
+
+
+def menu_model(state: dict | None, busy: str | None = None, *, checking_updates: bool = False,
+               plugin_version: str | None = None) -> list[dict]:
     """
-    Tray menu as data, top to bottom. Kinds: "status" (the only non-action
-    line), "separator", "action" ("toggle", "check_updates", "install_update", "disable_plugin"),
-    "profile" (radio item with "name" and "checked").
+    Tray menu as data, top to bottom. Profiles are radio items. Status, version
+    and section labels are informational rows.
     """
     view = describe(state, busy)
     ok = bool(state and state.get("ok"))
@@ -137,16 +144,18 @@ def menu_model(state: dict | None, busy: str | None = None, *, checking_updates:
         {"kind": "separator"},
         {"kind": "action", "action": "toggle", "label": view["toggle"], "enabled": view["toggle_enabled"]},
     ]
-    if len(configs) >= 2:
-        items.append({"kind": "separator"})
+    if configs:
+        items.extend(({"kind": "separator"}, {"kind": "label", "label": "Профили VPN"}))
         for name in configs:
             items.append({
                 "kind": "profile",
                 "name": name,
                 "label": profile_label(name),
                 "checked": name == selected,
-                "enabled": ok and not busy,
+                "enabled": ok and not busy and name != selected,
             })
+        items.append({"kind": "action", "action": "delete_config", "label": "Удалить профиль…",
+                      "enabled": ok and not busy})
     items.append({"kind": "separator"})
     items.append({
         "kind": "action",
@@ -154,6 +163,8 @@ def menu_model(state: dict | None, busy: str | None = None, *, checking_updates:
         "label": DISABLE_PLUGIN,
         "enabled": ok and not busy and bool((state or {}).get("plugin_enabled", True)),
     })
+    if plugin_version:
+        items.append({"kind": "label", "label": f"Decky VPN · {plugin_version}"})
     update = status.get("update") or {}
     version = update.get("version")
     waiting = checking_updates or bool(update.get("phase"))
@@ -179,7 +190,7 @@ def dbusmenu_properties(item: dict) -> dict:
         return {"type": "separator"}
     # dbusmenu labels: "_" marks an access key and "__" is a literal underscore.
     props = {"label": str(item.get("label", "")).replace("_", "__")}
-    if kind == "status":
+    if kind in ("status", "label"):
         props["enabled"] = False
         return props
     props["enabled"] = bool(item.get("enabled"))
@@ -386,6 +397,9 @@ class StatusNotifier:
         self.icon_state = "disconnected"
         self.tooltip = ""
         self.items: list[dict] = []
+        self.item_ids: dict[tuple, int] = {}
+        self.items_by_id: dict[int, dict] = {}
+        self.next_item_id = 1
         self.revision = 1
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         # register_object_with_closures2 (GLib 2.84) replaces the deprecated register_object.
@@ -416,7 +430,7 @@ class StatusNotifier:
             self.tooltip = tooltip
             self._emit(_ITEM_PATH, _SNI_IFACE, "NewToolTip")
         if items != self.items:
-            self.items = items
+            self._set_items(items)
             self.revision += 1
             self._emit(_MENU_PATH, _MENU_IFACE, "LayoutUpdated", GLib.Variant("(ui)", (self.revision, 0)))
 
@@ -456,18 +470,37 @@ class StatusNotifier:
 
     # ── com.canonical.dbusmenu ────────────────────────────────────────────────
 
+    def _set_items(self, items: list[dict]):
+        # Plasma can send a click from a layout it opened before a profile
+        # disappeared or an update moved the menu items.
+        item_ids = {}
+        items_by_id = {}
+        for index, item in enumerate(items):
+            kind = item["kind"]
+            key = (kind, item.get("action"), item.get("name"), index if kind in ("label", "separator") else None)
+            item_id = self.item_ids.get(key)
+            if item_id is None:
+                item_id = self.next_item_id
+                self.next_item_id += 1
+            item_ids[key] = item_id
+            items_by_id[item_id] = item
+        self.items = items
+        self.item_ids = item_ids
+        self.items_by_id = items_by_id
+
     def _item_props(self, item_id: int) -> dict:
         if item_id == 0:
             return {"children-display": GLib.Variant("s", "submenu")}
-        if 1 <= item_id <= len(self.items):
-            return {k: _variant(v) for k, v in dbusmenu_properties(self.items[item_id - 1]).items()}
+        item = self.items_by_id.get(item_id)
+        if item is not None:
+            return {k: _variant(v) for k, v in dbusmenu_properties(item).items()}
         return {}
 
     def _node(self, item_id: int):
         children = []
         if item_id == 0:
             children = [GLib.Variant("(ia{sv}av)", (i, self._item_props(i), []))
-                        for i in range(1, len(self.items) + 1)]
+                        for i in self.items_by_id]
         return (item_id, self._item_props(item_id), children)
 
     def _menu_get(self, connection, sender, path, iface, prop):
@@ -483,7 +516,7 @@ class StatusNotifier:
         if method == "GetLayout":
             invocation.return_value(GLib.Variant("(u(ia{sv}av))", (self.revision, self._node(args[0]))))
         elif method == "GetGroupProperties":
-            ids = args[0] or range(len(self.items) + 1)
+            ids = args[0] or [0, *self.items_by_id]
             invocation.return_value(GLib.Variant("(a(ia{sv}))", ([(i, self._item_props(i)) for i in ids],)))
         elif method == "GetProperty":
             value = self._item_props(args[0]).get(args[1])
@@ -508,9 +541,14 @@ class StatusNotifier:
             invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
 
     def _event(self, item_id: int, event_id: str):
-        if event_id == "clicked" and 1 <= item_id <= len(self.items):
-            item = self.items[item_id - 1]
-            GLib.idle_add(lambda: self.on_click(item) and False)
+        if event_id == "clicked":
+            GLib.idle_add(self._activate_item, item_id)
+
+    def _activate_item(self, item_id: int):
+        item = self.items_by_id.get(item_id)
+        if item and item.get("enabled"):
+            self.on_click(item)
+        return False
 
 
 class VpnTray:
@@ -521,6 +559,7 @@ class VpnTray:
         self.busy: str | None = None
         self.refreshing = False
         self.checking_updates = False
+        self.version = installed_version()
         self.backend_down_streak = 0
         self.sni = StatusNotifier(TrayIcons(), self.on_menu_click, self.refresh_async)
         self.show()
@@ -544,8 +583,9 @@ class VpnTray:
 
     def show(self):
         view = describe(self.state, self.busy)
-        self.sni.update(view["icon"], view["status"],
-                        menu_model(self.state, self.busy, checking_updates=self.checking_updates))
+        self.sni.update(view["icon"], f'{view["status"]} · {self.version}',
+                        menu_model(self.state, self.busy, checking_updates=self.checking_updates,
+                                   plugin_version=self.version))
 
     def quit(self):
         self.loop.quit()
@@ -612,6 +652,8 @@ class VpnTray:
                 self.toggle()
             elif item["action"] in ("check_updates", "install_update"):
                 self.update(item.get("version"))
+            elif item["action"] == "delete_config":
+                self.delete_profile()
             elif item["action"] == "disable_plugin":
                 self.disable_plugin()
 
@@ -626,13 +668,8 @@ class VpnTray:
         response = None
         try:
             if version:
-                confirmed = subprocess.run(
-                    ["zenity", "--question", "--title=Обновление Decky VPN", "--no-markup", "--timeout=60",
-                     "--ok-label=Обновить", "--cancel-label=Отмена",
-                     f"--text=Установить Decky VPN {version}? Decky Loader перезапустится."],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=65,
-                ).returncode == 0
-                if confirmed:
+                if self.confirm("Обновление Decky VPN",
+                                f"Установить Decky VPN {version}? Decky Loader перезапустится.", "Обновить"):
                     response = self.backend.request("install_update", version=version)
             else:
                 response = self.backend.request("check_updates")
@@ -656,7 +693,15 @@ class VpnTray:
         self.show()
         return False
 
-    def run_action(self, busy: str, action: str, on_done, **payload):
+    @staticmethod
+    def confirm(title: str, message: str, button: str) -> bool:
+        return subprocess.run(
+            ["zenity", "--question", f"--title={title}", "--no-markup", "--default-cancel", "--timeout=60",
+             f"--ok-label={button}", "--cancel-label=Отмена", f"--text={message}"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=65,
+        ).returncode == 0
+
+    def run_action(self, busy: str, action: str, on_done, *, prepare=None, **payload):
         if self.busy:
             return
         self.busy = busy
@@ -665,13 +710,17 @@ class VpnTray:
 
         def worker():
             try:
-                response = self.backend.request(action, **payload)
+                request = prepare() if prepare else payload
+                response = self.backend.request(action, **request) if request is not None else None
             except Exception as exc:
                 response = {"ok": False, "error": str(exc)}
             GLib.idle_add(finish, response)
 
-        def finish(response: dict):
+        def finish(response: dict | None):
             self.busy = None
+            if response is None:
+                self.show()
+                return False
             self.backend.log(f"{action}.result", {"ok": response.get("ok"), "error": response.get("error")})
             if isinstance(response.get("state"), dict):
                 self.state = response["state"]
@@ -715,6 +764,40 @@ class VpnTray:
 
         switching = self.vpn_status().get("state") in _TUNNEL_STATES
         self.run_action("switch" if switching else "select", "select_config", done, name=name)
+
+    def delete_profile(self):
+        configs = tuple((self.state or {}).get("configs") or ())
+        if not configs:
+            return
+
+        def prepare():
+            name = configs[0]
+            if len(configs) > 1:
+                choices = {str(i): candidate for i, candidate in enumerate(configs, 1)}
+                rows = [value for key, candidate in choices.items() for value in (key, profile_label(candidate))]
+                result = subprocess.run(
+                    ["zenity", "--list", "--title=Удаление профиля", "--text=Выберите профиль",
+                     "--column=ID", "--column=Профиль", "--hide-column=1", "--print-column=1",
+                     "--ok-label=Далее", "--cancel-label=Отмена", "--width=360", "--height=300",
+                     "--timeout=60", "--", *rows],
+                    capture_output=True, text=True, timeout=65,
+                )
+                name = choices.get(result.stdout.strip()) if result.returncode == 0 else None
+                if name is None:
+                    return None
+
+            message = f"Удалить профиль «{profile_label(name)}»? Если он подключён, его VPN будет отключён."
+            if self.confirm("Удаление профиля", message, "Удалить"):
+                return {"name": name}
+            return None
+
+        def done(response: dict):
+            if response.get("ok"):
+                self.notify("Профиль удалён", profile_label(response.get("name")))
+            else:
+                self.notify("Не удалось удалить профиль", response.get("error") or "Неизвестная ошибка")
+
+        self.run_action("delete", "delete_config", done, prepare=prepare)
 
     def disable_plugin(self):
         def done(response: dict):
