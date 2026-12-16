@@ -155,16 +155,6 @@ export const rowGlyphStyle = (
   color: kind === "active" ? t.primary : kind === "selected" ? t.accent : t.textMuted,
 });
 
-/** Кнопка «⋮» в строке профиля. */
-export const menuButtonStyle = (t: Theme): CSSProperties => ({
-  cursor: "pointer",
-  padding: "4px 10px",
-  borderRadius: t.radiusXs,
-  color: t.textSecondary,
-  opacity: 0.7,
-  userSelect: "none",
-});
-
 /** Обёртка панели: фон, шрифт, scan-lines. */
 export const panelWrapperStyle = (t: Theme): CSSProperties => ({
   position: "relative",

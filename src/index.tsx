@@ -22,7 +22,7 @@ import {
   routerHook,
 } from "@decky/api";
 
-import { ConfigMenuButton, ConfigStateIcon, ImportIcon, StatusDot, ToggleRow, TypeBadge, VpnIcon } from "./ui/components";
+import { ConfigStateIcon, ImportIcon, ProfileMenuField, StatusDot, ToggleRow, TypeBadge, VpnIcon } from "./ui/components";
 import { COPY } from "./ui/copy";
 import {
   useTheme,
@@ -365,17 +365,24 @@ const VpnPanel: FC = () => {
     );
   }, [handleDelete, status]);
 
-  // e: клик по «⋮» или нажатие ☰ на геймпаде — нужен только как якорь позиции меню.
-  const openProfileMenu = useCallback((name: string, e: Event) => {
+  const openProfileMenu = useCallback((name: string, anchor: HTMLDivElement) => {
+    if (actionInFlightRef.current) return;
+    const selected = status?.profile ?? status?.active_config;
+    const switching = status && isTunnelState(backendState(status));
     showContextMenu(
-      <Menu label={profileLabel(name)} onCancel={() => {}}>
+      <Menu label={profileLabel(name)}>
+        {name !== selected && (
+          <MenuItem onSelected={() => handleSelectProfile(name)}>
+            {switching ? COPY.profileMenu.switch : COPY.profileMenu.select}
+          </MenuItem>
+        )}
         <MenuItem tone="destructive" onSelected={() => confirmDelete(name)}>
           {COPY.profileMenu.delete}
         </MenuItem>
       </Menu>,
-      (e.currentTarget ?? e.target) as EventTarget,
+      anchor,
     );
-  }, [confirmDelete]);
+  }, [confirmDelete, handleSelectProfile, status]);
 
   const handleImport = useCallback(async () => {
     uiLog("import.click");
@@ -528,15 +535,11 @@ const VpnPanel: FC = () => {
           ].filter(Boolean).join(" ");
           return (
             <PanelSectionRow key={name}>
-              <Field
+              <ProfileMenuField
                 className={rowClass}
-                focusable
-                highlightOnFocus
-                bottomSeparator="none"
-                onActivate={() => handleSelectProfile(name)}
-                onClick={() => handleSelectProfile(name)}
-                onOptionsButton={(e) => openProfileMenu(name, e as unknown as Event)}
-                onOptionsActionDescription={COPY.profileMenu.open}
+                disabled={busy !== null}
+                actionDescription={COPY.profileMenu.open}
+                onOpen={(anchor) => openProfileMenu(name, anchor)}
                 icon={<ConfigStateIcon active={isActive} selected={isSelected} />}
                 label={
                   <span style={{
@@ -549,14 +552,7 @@ const VpnPanel: FC = () => {
                   </span>
                 }
                 description={profileHint(name, status, busy)}
-              >
-                <ConfigMenuButton
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openProfileMenu(name, e as unknown as MouseEvent);
-                  }}
-                />
-              </Field>
+              />
             </PanelSectionRow>
           );
         })}

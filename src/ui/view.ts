@@ -102,5 +102,5 @@ export function profileHint(name: string, status: VpnStatus | null, busy: Busy):
       default:             return COPY.profiles.selected;
     }
   }
-  return isTunnelState(state) ? COPY.profiles.tapToSwitch : COPY.profiles.tapToSelect;
+  return COPY.profiles.unselected;
 }

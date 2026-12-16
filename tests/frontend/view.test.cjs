@@ -303,15 +303,9 @@ describe('SPEC-13.11 profileHint', () => {
     assert.deepEqual(shared, [], `one caption for different situations: ${shared.map(([h, m]) => `${show(h)} <- ${m.join(', ')}`).join('; ')}`);
   });
 
-  test('SPEC-13.11 other profiles: "tap switches the VPN" while the tunnel is up or coming up, "tap selects" otherwise', () => {
-    const switching = ['connecting', 'connected', 'no_response', 'reconnecting'];  // tunnel up, or coming up (SPEC-9.5)
-    const selecting = ['off', 'disabled', 'blocked'];                              // no tunnel, none coming up
-    for (const up of switching) {
-      for (const down of selecting) {
-        const a = hintFor(OTHER_PROFILE, up);
-        const b = hintFor(OTHER_PROFILE, down);
-        assert.notEqual(a, b, `other profile reads ${show(a)} both in ${up} and in ${down}`);
-      }
+  test('SPEC-13.11 other profiles are marked as unselected', () => {
+    for (const state of LISTED_STATES) {
+      assert.equal(hintFor(OTHER_PROFILE, state), 'Не выбран');
     }
   });
 });

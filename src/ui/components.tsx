@@ -1,12 +1,11 @@
 import React, { FC, ReactNode, useRef } from "react";
-import { Field } from "@decky/ui";
+import { Field, type FieldProps } from "@decky/ui";
 
 import {
   useTheme,
   useThemeVariant,
   badgeStyle,
   protocolLabel,
-  menuButtonStyle,
   rowGlyphStyle,
   statusIndicatorStyle,
   toggleKnobStyle,
@@ -119,21 +118,31 @@ export const ConfigStateIcon: FC<{ active: boolean; selected: boolean }> = ({ ac
   );
 };
 
-/** Кнопка контекстного меню профиля. */
-export const ConfigMenuButton: FC<{ onClick: (event: React.MouseEvent<HTMLDivElement>) => void }> = ({ onClick }) => {
-  const t = useTheme();
+export const ProfileMenuField: FC<Pick<FieldProps, "className" | "description" | "disabled" | "icon" | "label"> & {
+  actionDescription: string;
+  onOpen: (anchor: HTMLDivElement) => void;
+}> = ({ actionDescription, onOpen, ...fieldProps }) => {
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const lastOpenRef = useRef(0);
+  const open = () => {
+    if (fieldProps.disabled || !anchorRef.current) return;
+    const now = Date.now();
+    if (now - lastOpenRef.current < DOUBLE_FIRE_GUARD_MS) return;
+    lastOpenRef.current = now;
+    onOpen(anchorRef.current);
+  };
+
   return (
-    <div
-      onClick={onClick}
-      style={menuButtonStyle(t)}
-      onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")}
-      onMouseLeave={(e) => (e.currentTarget.style.opacity = "0.7")}
-    >
-      <svg viewBox="0 0 18 18" width="18" height="18" fill="currentColor" aria-hidden="true" style={{ display: "block" }}>
-        <circle cx="9" cy="4" r="1.35" />
-        <circle cx="9" cy="9" r="1.35" />
-        <circle cx="9" cy="14" r="1.35" />
-      </svg>
+    <div ref={anchorRef}>
+      <Field
+        {...fieldProps}
+        focusable
+        highlightOnFocus
+        bottomSeparator="none"
+        onActivate={open}
+        onClick={open}
+        onOKActionDescription={actionDescription}
+      />
     </div>
   );
 };
