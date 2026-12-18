@@ -112,6 +112,18 @@ class ControlApiMixin:
         self._reset_reconnect_backoff()
         self._reset_stall_backoff()
 
+    async def _clear_offline_tunnel_after_resume(self, name: str):
+        """Remove the stale tunnel's routes and DNS while the uplink is down."""
+        async with self._get_tunnel_lock():
+            if not (_plugin_enabled() and _vpn_wanted()) or _setting_get("active_config") != name:
+                return
+            active = _get_active_ifaces()
+            ours = _owned_vpn_ifaces(active)
+            if not (_config_iface_candidates(name) & ours) or active - ours:
+                return
+            if _network_up(exclude=active) is False:
+                _teardown_plugin_tunnels("watchdog.resume.offline", keep_vpn_wanted=True)
+
     async def _restart_tunnel(self, name: str, reason: str) -> dict | None:
         """
         Bring the wanted tunnel down and up again: after a sleep, or when it

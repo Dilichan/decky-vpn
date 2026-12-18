@@ -19,6 +19,7 @@ class LifecycleMixin:
     # Watchdog state; instances overwrite these as they go.
     _suspend_offset_seen = None   # last CLOCK_BOOTTIME − CLOCK_MONOTONIC reading
     _resume_pending = False       # woke up with the switch on: restart once the network is back
+    _resume_cleanup_attempted = False
     _waiting_for_network = False  # a reconnect waits for a default route
     _health_checked_at = None     # monotonic time of the last stall check
     _stall_restarts = 0
@@ -224,6 +225,7 @@ class LifecycleMixin:
         decky.logger.info(f"decky-vpn: resumed after {slept:.0f} s of sleep")
         self._reset_auto_backoff()
         self._resume_pending = wanted
+        self._resume_cleanup_attempted = False
 
     def _watchdog_note(self, event: str, **fields):
         """A debug.log line for a waiting state: written once, until the state changes."""
@@ -264,6 +266,9 @@ class LifecycleMixin:
             # it once the network is back (the kernel module does the same by
             # clearing its keys on suspend).
             if _network_up(exclude=active) is False:
+                if tunnel_ifaces and not proxy_up and not self._resume_cleanup_attempted:
+                    self._resume_cleanup_attempted = True
+                    await self._clear_offline_tunnel_after_resume(name)
                 self._watchdog_note("watchdog.resume.wait_network", config=name)
                 return
             self._resume_pending = False

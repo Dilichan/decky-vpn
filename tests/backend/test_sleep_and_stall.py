@@ -697,8 +697,7 @@ class RestartAfterResume(SleepTestCase):
 
     def test_one_restart_once_the_network_is_back(self):
         """SPEC-20.2 with SPEC-8.10: exactly one restart — `down` of that profile with its own config, then `up` —
-        on the first pass once _network_up() is not False: at once, after 10 s, after 4 hours without a
-        network. Until then no command at all, and afterwards nothing more (10 minutes)."""
+        on resume or split across the outage: down at wake, up as soon as the network returns."""
         for name, content, iface, tool in PROFILES:
             for outage in (0, 10, 4 * HOUR):
                 with self.subTest(profile=name, network_back_after=outage):
@@ -709,16 +708,17 @@ class RestartAfterResume(SleepTestCase):
                     mark = self.host.mark()
                     wake, back = self.wake_up(outage=outage)
                     self.run_watchdog(back - self.clock.now + 600, dict(GAMING_MODE))
-                    waiting = [argv for when, argv, rc in self.command_log if wake <= when < back]
-                    self.assertEqual(waiting, [], "commands while there was no network")
+                    waiting = [call.action for call in self.host.quick_calls[mark[1]:] if wake <= call.at < back]
+                    self.assertEqual(waiting, ["down"] if outage else [])
                     restarts = self.restarts(iface, mark)
                     self.assertEqual(len(restarts), 1, self.story(mark))
                     self.assertEqual(len(self.host.tunnel_commands(mark)), 2,
                                      f"more than the restart's down and up{self.story(mark)}")
                     down, up = restarts[0]
-                    self.assertGreaterEqual(down.at, back - EPS, "restarted before the network was back")
-                    self.assertLessEqual(down.at, back + PASS + EPS,
-                                         f"restarted {down.at - back:g} s after the network was back")
+                    self.assertGreaterEqual(down.at, wake - EPS)
+                    self.assertLessEqual(down.at, wake + PASS + EPS)
+                    self.assertGreaterEqual(up.at, back - EPS)
+                    self.assertLessEqual(up.at, back + PASS + EPS)
                     self.assertEqual((down.tool, up.tool), (tool, tool))
                     self.assertEqual(wg_quick_entries(down.content or ""), wg_quick_entries(profile),
                                      "the down did not get the profile's config")
@@ -727,7 +727,7 @@ class RestartAfterResume(SleepTestCase):
 
     def test_switch_turned_off_while_waiting(self):
         """SPEC-20.2: woke up without a network and the user turns the VPN off before it is back -> nothing to
-        wait for: no `up` at all (only vpn_off's own down), the tunnel stays down."""
+        wait for: no `up` at all (only the initial cleanup), the tunnel stays down."""
         iface = self.connect(self.add("home.conf"))
         mark = self.host.mark()
         wake, back = self.wake_up(outage=300)
@@ -775,7 +775,7 @@ class RestartAfterResume(SleepTestCase):
         iface = self.connect(self.add("home.conf"))
         mark = self.host.mark()
         wake, back = self.wake_up(outage=120)
-        self.host.at(wake + 30, lambda: self.host.drop(iface))
+        self.host.at(wake, lambda: self.host.drop(iface))
         self.run_watchdog(back - self.clock.now + 300, dict(GAMING_MODE))
         self.assertEqual([(c.action, c.iface, c.rc) for c in self.host.quick_calls[mark[1]:]], [("up", iface, 0)],
                          self.story(mark))
@@ -829,15 +829,21 @@ class RestartAfterResume(SleepTestCase):
         back = wake + 90
         self.host.at(wake - 10, lambda: write_routes(ipv4=[WIFI_SUBNET],
                                                      ipv6=[tunnel_default6(iface), LO_UNREACHABLE6]))
+        def apply_route_cleanup(argv, rc):
+            self._on_command(argv, rc)
+            if FakeHost.takes_down(argv, rc, iface):
+                write_routes(ipv4=[WIFI_SUBNET], ipv6=[LO_UNREACHABLE6])
+
+        self.host.on_command = apply_route_cleanup
         self.host.at(back, lambda: write_routes(ipv4=[WIFI_SUBNET, WIFI_DEFAULT],
-                                                ipv6=[tunnel_default6(iface), LO_UNREACHABLE6]))
+                                                ipv6=[LO_UNREACHABLE6]))
         self.run_watchdog(back - self.clock.now + 120, dict(GAMING_MODE))
         restarts = self.restarts(iface, mark)
         self.assertEqual(len(restarts), 1, self.story(mark))
-        self.assertGreaterEqual(restarts[0][0].at, back - EPS,
-                                f"restarted at {self.t(restarts[0][0].at)} s over the tunnel's own route; Wi-Fi was "
-                                f"back at {self.t(back)} s")
-        self.assertLessEqual(restarts[0][0].at, back + PASS + EPS, self.story(mark))
+        down, up = restarts[0]
+        self.assertLessEqual(down.at, wake + PASS + EPS)
+        self.assertGreaterEqual(up.at, back - EPS)
+        self.assertLessEqual(up.at, back + PASS + EPS)
 
 
 class RestartRecheck(SleepTestCase):
