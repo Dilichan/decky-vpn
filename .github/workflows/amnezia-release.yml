@@ -9,6 +9,10 @@ on:
         description: Publish the update to GitHub Releases
         type: boolean
         default: false
+      verify_build:
+        description: Test the current installer without publishing an update
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,7 +24,7 @@ concurrency:
 jobs:
   build:
     if: github.ref_name == github.event.repository.default_branch
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       tag: ${{ steps.package.outputs.tag }}
@@ -35,7 +39,13 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFY_BUILD: ${{ inputs.verify_build }}
         run: |
+          if [[ "$VERIFY_BUILD" == "true" ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "verify=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           pending="$(git log --first-parent --format=%s -1 -E --grep='^Release AmneziaWG bundle v[0-9]+\.[0-9]+\.[0-9]+$')"
           if [[ -n "$pending" ]]; then
             tag="${pending##* }"
@@ -71,11 +81,14 @@ jobs:
         id: package
         env:
           PENDING: ${{ steps.plan.outputs.pending }}
+          VERIFY_BUILD: ${{ steps.plan.outputs.verify }}
         run: |
           base="$(git rev-parse HEAD)"
           out="$RUNNER_TEMP/decky-release"
           mkdir "$out"
-          if [[ -n "$PENDING" ]]; then
+          if [[ "$VERIFY_BUILD" == "true" ]]; then
+            echo "Testing the installer at $base"
+          elif [[ -n "$PENDING" ]]; then
             tag="$PENDING"
             git checkout --detach "refs/tags/$tag"
             git log -1 --format=%b > "$out/notes.md"
@@ -92,6 +105,9 @@ jobs:
           npm install --global pnpm@9.15.9
           pnpm install --frozen-lockfile
           scripts/build-installer.sh --output-dir "$out"
+          if [[ "$VERIFY_BUILD" == "true" ]]; then
+            exit 0
+          fi
           if [[ -z "$PENDING" ]]; then
             git add package.json bin/amneziawg-go bin/awg bin/awg-quick
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
